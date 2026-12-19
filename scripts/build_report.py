@@ -78,6 +78,10 @@ def main():
     else:
         dirs = []
     for cdir in dirs:
+        if not os.path.isdir(cdir) and os.path.isdir(crates_dir):
+            candidate = os.path.join(crates_dir, os.path.basename(cdir.rstrip("/\\")))
+            if os.path.isdir(candidate):
+                cdir = candidate
         if os.path.isdir(cdir):
             rec = crate_record(cdir)
             if rec:

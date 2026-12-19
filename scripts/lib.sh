@@ -141,16 +141,20 @@ SRC_EXEC='process::command|command::new|::exec|::spawn|/bin/sh|/bin/bash|powersh
 
 # inspect_crate_dir <src_dir> -> compile-time facts for ONE source directory
 # (no old side), as key<TAB>value lines on stdout:
-#   build_script <path>      the build script, if any (incl. custom `build =`)
-#   readable     0|1         could the build script actually be read
-#   alarm        0|1         build script CODE matches SRC_ALARM (comments stripped)
-#   fetch_exec   0|1         build script CODE matches SRC_FETCH AND SRC_EXEC
-#   proc_macro   0|1         Cargo.toml declares proc-macro = true
-#   links        <lib>       Cargo.toml declares links = "<lib>"
+#   build_script  <path>     the build script, if any (incl. custom `build =`)
+#   readable      0|1        could the build script actually be read
+#   alarm         0|1        build script CODE matches SRC_ALARM (comments stripped)
+#   fetch_exec    0|1        build script CODE matches SRC_FETCH AND SRC_EXEC
+#   proc_macro    0|1        Cargo.toml declares proc-macro = true
+#   pm_alarm      0|1        proc-macro src/**/*.rs CODE matches SRC_ALARM
+#   pm_fetch_exec 0|1        proc-macro src/**/*.rs CODE matches SRC_FETCH AND SRC_EXEC
+#   pm_match_file <relpath>  first matching proc-macro source file (on hit)
+#   pm_match_line <lineno>   1-based line number of match (on hit)
+#   links         <lib>      Cargo.toml declares links = "<lib>"
 # Emits nothing for a missing dir. Both the audited-crate diff and the
 # new-dependency classifier read these same facts.
 inspect_crate_dir() {
-  local d="$1" bs manifest scan
+  local d="$1" bs manifest scan pm pm_scan
   [ -n "$d" ] && [ -d "$d" ] || return 0
   manifest="$(python3 "$RSA_LIB_DIR/manifest_facts.py" "$d")" || return 1
   printf '%s\n' "$manifest"
@@ -173,6 +177,33 @@ inspect_crate_dir() {
       printf 'readable\t0\nalarm\t0\nfetch_exec\t0\n'
     fi
   fi
+  pm="$(printf '%s\n' "$manifest" | awk -F'\t' '$1=="proc_macro"{print $2; exit}')"
+  if [ "$pm" = "1" ]; then
+    if pm_scan="$(SRC_ALARM="$SRC_ALARM" SRC_FETCH="$SRC_FETCH" SRC_EXEC="$SRC_EXEC" \
+      python3 "$RSA_LIB_DIR/code_scan.py" --dir "$d" 2>/dev/null)"; then
+      printf '%s\n' "$pm_scan" | sed 's/^/pm_/'
+    else
+      printf 'pm_alarm\t0\npm_fetch_exec\t0\n'
+      return 1
+    fi
+  fi
+}
+
+# write_pm_excerpt <src_dir> <rel_file> <match_line> <out_file> <label>
+# Write a bounded (at most 12 source lines) excerpt around match_line for inline
+# rendering in the PR comment.
+write_pm_excerpt() {
+  local src="$1" rel="$2" line="$3" out="$4" label="$5"
+  [ -n "$src" ] && [ -n "$rel" ] && [ -f "$src/$rel" ] || return 0
+  case "$line" in ''|*[!0-9]*) line=1 ;; esac
+  [ "$line" -lt 1 ] && line=1
+  local start=$((line - 3))
+  [ "$start" -lt 1 ] && start=1
+  local end=$((start + 11))
+  {
+    printf '# %s (%s:%s), up to 12 lines:\n' "$label" "$rel" "$line"
+    awk -v s="$start" -v e="$end" 'NR>=s && NR<=e { print }' "$src/$rel"
+  } > "$out" 2>/dev/null || true
 }
 
 # fact <key> <facts_file> -> value of the first matching key, empty if absent.

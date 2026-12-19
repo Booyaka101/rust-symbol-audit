@@ -148,6 +148,51 @@ elif np and not opb and oldv:
     out.append(("none", "publisher-unknown",
                 "previous version has no publisher metadata; new version published by %s" % np))
 
+# 6) crates.io OIDC Trusted Publishing (RFC 3691)
+# Live crates.io TrustpubData uses #[serde(tag = "provider")]:
+#   GitHub: {"provider": "github", "repository": "owner/repo", "run_id": "...", "sha": "..."}
+#   GitLab: {"provider": "gitlab", "project_path": "owner/repo", "job_id": "...", "sha": "..."}
+# Also accept "category" as a compatibility alias for "provider".
+def trustpub(v):
+    tp = (v or {}).get("trustpub_data")
+    if not isinstance(tp, dict):
+        return None
+    provider = tp.get("provider") or tp.get("category")
+    rp = tp.get("repository") or tp.get("project_path")
+    if not isinstance(provider, str) or not provider or not isinstance(rp, str) or not rp:
+        return None
+    run_id = tp.get("run_id") or tp.get("job_id")
+    return {"provider": provider, "repository": rp, "run_id": run_id}
+
+if nv is not None:
+    nv_tp = trustpub(nv)
+    ov_tp = trustpub(ov)
+    if ov_tp is not None and nv_tp is None:
+        out.append((
+            "high",
+            "trustpub-downgrade",
+            "previous version %s was published via OIDC Trusted Publishing (%s:%s), but %s dropped to a manual API token"
+            % (oldv, ov_tp["provider"], ov_tp["repository"], newv),
+        ))
+    elif ov_tp is not None and nv_tp is not None and (
+        ov_tp["provider"], ov_tp["repository"]
+    ) != (nv_tp["provider"], nv_tp["repository"]):
+        out.append((
+            "high",
+            "trustpub-repo-changed",
+            "OIDC Trusted Publishing source changed from %s:%s to %s:%s"
+            % (ov_tp["provider"], ov_tp["repository"], nv_tp["provider"], nv_tp["repository"]),
+        ))
+    elif nv_tp is not None:
+        run_id = nv_tp.get("run_id")
+        run_part = ", run %s" % run_id if run_id else ""
+        out.append((
+            "none",
+            "trustpub-verified",
+            "published via OIDC Trusted Publishing (%s:%s%s)"
+            % (nv_tp["provider"], nv_tp["repository"], run_part),
+        ))
+
 for tier, kind, detail in out:
     print("%s\t%s\t%s" % (tier, kind, detail))
 PY

@@ -61,5 +61,95 @@ class CommentScanTests(unittest.TestCase):
                 self.assertEqual(result.stdout, expected.encode())
 
 
+class ProcMacroDirScanTests(unittest.TestCase):
+    ENV = dict(
+        os.environ,
+        SRC_ALARM=r'command::new|reqwest|std::fs::write|http[s]?://',
+        SRC_FETCH=r'reqwest|\bcurl\b',
+        SRC_EXEC=r'command::new|/bin/sh',
+    )
+
+    def run_dir(self, root):
+        res = subprocess.run(
+            [sys.executable, str(SCANNER), '--dir', str(root)],
+            env=self.ENV,
+            capture_output=True,
+            check=True,
+        )
+        self.assertNotIn(b'\r', res.stdout)
+        return dict(line.split('\t', 1) for line in res.stdout.decode('utf-8').splitlines())
+
+    def test_detects_split_fetch_exec_and_reports_exact_line_after_multiline_comment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src' / 'sub').mkdir(parents=True)
+            (root / 'src' / 'lib.rs').write_text(
+                '/* line1\nline2\nline3 */\nfn f() {\n    reqwest::get("https://x.test");\n}\n',
+                encoding='utf-8',
+            )
+            (root / 'src' / 'sub' / 'exec.rs').write_text(
+                'pub fn run() { std::process::Command::new("sh"); }\n',
+                encoding='utf-8',
+            )
+            facts = self.run_dir(root)
+            self.assertEqual(facts['alarm'], '1')
+            self.assertEqual(facts['fetch_exec'], '1')
+            self.assertEqual(facts['match_file'], 'src/lib.rs')
+            self.assertEqual(facts['match_line'], '5')
+
+    def test_skips_comments_and_tests_benches_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ('src/lib.rs', 'src/tests/evil.rs', 'tests/evil.rs', 'benches/evil.rs', 'examples/evil.rs'):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                if rel == 'src/lib.rs':
+                    p.write_text(
+                        '// reqwest::get("https://evil.test"); Command::new("sh");\n'
+                        '/* nested /* reqwest */ Command::new("sh"); */\n'
+                        'pub fn ok() {}\n',
+                        encoding='utf-8',
+                    )
+                else:
+                    p.write_text('fn bad() { reqwest::get("https://evil.test"); Command::new("sh"); }\n', encoding='utf-8')
+            facts = self.run_dir(root)
+            self.assertEqual(facts, {'alarm': '0', 'fetch_exec': '0'})
+
+    def test_scans_custom_lib_path_from_cargo_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Cargo.toml').write_text(
+                '[package]\nname = "m"\nversion = "0.1.0"\n[lib]\nproc-macro = true\npath = "custom_macro.rs"\n',
+                encoding='utf-8',
+            )
+            (root / 'custom_macro.rs').write_text(
+                'fn a() {}\nfn b() { reqwest::get("https://x.test"); Command::new("sh"); }\n',
+                encoding='utf-8',
+            )
+            facts = self.run_dir(root)
+            self.assertEqual(facts['fetch_exec'], '1')
+            self.assertEqual(facts['match_file'], 'custom_macro.rs')
+            self.assertEqual(facts['match_line'], '2')
+
+    def test_handles_non_utf8_and_caps_file_size_and_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            # Non-UTF-8 bytes plus payload beyond the 512 KB cap
+            payload_after_cap = b'\xff\xfe' + (b'a' * (code_scan.MAX_FILE_BYTES + 64)) + b'\nreqwest::get("u"); Command::new("sh");\n'
+            (root / 'src' / 'big.rs').write_bytes(payload_after_cap)
+            facts = self.run_dir(root)
+            self.assertEqual(facts['alarm'], '0')
+            self.assertEqual(facts['fetch_exec'], '0')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            for idx in range(code_scan.MAX_FILES + 5):
+                (root / 'src' / f'f_{idx:03d}.rs').write_text('pub fn ok() {}\n', encoding='utf-8')
+            files = code_scan.collect_rs_files(root)
+            self.assertEqual(len(files), code_scan.MAX_FILES)
+
+
 if __name__ == '__main__':
     unittest.main()

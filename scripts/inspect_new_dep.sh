@@ -47,7 +47,7 @@ OUTDIR="${3:?out dir required}"
 mkdir -p "$OUTDIR"
 TSV="$OUTDIR/newdep_findings.tsv"
 : > "$TSV"
-rm -f "$OUTDIR/build_rs_excerpt.txt"
+rm -f "$OUTDIR/build_rs_excerpt.txt" "$OUTDIR/proc_macro_excerpt.txt"
 
 YOUNG_DAYS="${RSA_NEWDEP_YOUNG_DAYS:-30}"
 LOW_DOWNLOADS="${RSA_NEWDEP_LOW_DOWNLOADS:-10000}"
@@ -177,8 +177,8 @@ if [ -n "${RSA_TREE_NAMES:-}" ] && [ -f "${RSA_TREE_NAMES}" ] && [ "${RSA_TYPOSQ
   if SQUAT="$(python3 "$HERE/typosquat.py" "$DEP" "$RSA_TREE_NAMES" "${RSA_TYPOSQUAT_DISTANCE:-1}")"; then
     SQ_DIST="${SQUAT%%	*}"; SQ_NEAR="${SQUAT#*	}"
     if [ "$young" -eq 1 ] || [ "$low" -eq 1 ]; then
-      if [ "$(fact fetch_exec "$FACTS")" = "1" ]; then
-        add_finding critical new-dep-typosquat "new dependency \`$DEP\` $DEPV $CTX is $SQ_DIST character from \`$SQ_NEAR\`, which your tree already depends on, AND ships a build script that downloads and executes a remote payload — this is the arrayref/proc-macro1 pattern exactly"
+      if [ "$(fact fetch_exec "$FACTS")" = "1" ] || [ "$(fact pm_fetch_exec "$FACTS")" = "1" ]; then
+        add_finding critical new-dep-typosquat "new dependency \`$DEP\` $DEPV $CTX is $SQ_DIST character from \`$SQ_NEAR\`, which your tree already depends on, AND ships compile-time code that downloads and executes a remote payload (the arrayref/proc-macro1 pattern)"
       else
         add_finding high new-dep-typosquat "new dependency \`$DEP\` $DEPV $CTX is $SQ_DIST character from \`$SQ_NEAR\`, which your tree already depends on — a brand-new near-miss of a crate you already use is how the 2026-08-20 proc-macro1 typosquat entered trees; confirm you meant to add this one"
       fi
@@ -191,7 +191,24 @@ if [ -n "${RSA_TREE_NAMES:-}" ] && [ -f "${RSA_TREE_NAMES}" ] && [ "${RSA_TYPOSQ
 fi
 
 if [ "$(fact proc_macro "$FACTS")" = "1" ]; then
-  add_finding high new-dep-proc-macro "new dependency \`$DEP\` $DEPV $CTX is a proc-macro — it executes code inside the compiler when your project builds"
+  PM_FE="$(fact pm_fetch_exec "$FACTS")"
+  PM_FILE="$(fact pm_match_file "$FACTS")"
+  PM_LINE="$(fact pm_match_line "$FACTS")"
+  PM_LOC="${PM_FILE:+ ($PM_FILE:${PM_LINE:-1})}"
+  if [ "$PM_FE" = "1" ]; then
+    if [ "$young" -eq 1 ] || [ "$low" -eq 1 ]; then
+      add_finding critical proc-macro-fetch-exec "new proc-macro dependency \`$DEP\` $DEPV $CTX${PM_LOC} downloads and executes a remote payload inside the compiler"
+    elif [ "$meta_known" -eq 1 ]; then
+      add_finding medium proc-macro-fetch-exec "new proc-macro dependency \`$DEP\` $DEPV${PM_LOC} references remote fetch and execution; \`$DEP\` is established $CTX, review the excerpt"
+      add_finding high new-dep-proc-macro "new dependency \`$DEP\` $DEPV $CTX is a proc-macro (executes code inside the compiler when your project builds)"
+    else
+      add_finding medium proc-macro-fetch-exec "new proc-macro dependency \`$DEP\` $DEPV${PM_LOC} references remote fetch and execution; crates.io metadata is unavailable so its age and adoption could not be checked, review the excerpt"
+      add_finding high new-dep-proc-macro "new dependency \`$DEP\` $DEPV $CTX is a proc-macro (executes code inside the compiler when your project builds)"
+    fi
+    write_pm_excerpt "$SRC" "$PM_FILE" "$PM_LINE" "$OUTDIR/proc_macro_excerpt.txt" "proc-macro source of $DEP $DEPV"
+  else
+    add_finding high new-dep-proc-macro "new dependency \`$DEP\` $DEPV $CTX is a proc-macro — it executes code inside the compiler when your project builds"
+  fi
 fi
 
 LINKS="$(fact links "$FACTS")"
