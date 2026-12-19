@@ -51,8 +51,11 @@ echo "  new rlib: ${NEW_RLIB:-<none>}"
 # would not fail anything here -- it would quietly audit a version twice.
 [ "$OLD_RLIB" != "$NEW_RLIB" ] && ok "shared target dir still resolves the two versions apart" \
                                || bad "both versions resolved to one rlib: $NEW_RLIB"
-[ "$(dirname "$OLD_RLIB")" = "$(dirname "$NEW_RLIB")" ] && ok "both probes did share one target dir" \
-                                                        || bad "probes did not share a target dir"
+OLD_TARGET="${OLD_RLIB%%/release/*}"
+NEW_TARGET="${NEW_RLIB%%/release/*}"
+[ -n "$OLD_TARGET" ] && [ "$OLD_TARGET" != "$OLD_RLIB" ] && [ "$OLD_TARGET" = "$NEW_TARGET" ] \
+  && ok "both probes did share one target dir" \
+  || bad "probes did not share a target dir ($OLD_RLIB vs $NEW_RLIB)"
 
 "$SCRIPTS/diff_symbols.sh" "$OLD_RLIB" "$NEW_RLIB" "$WORK/a" >/dev/null 2>>"$WORK/a_diff.log"
 ADDED="$WORK/a/added_syms.txt"
