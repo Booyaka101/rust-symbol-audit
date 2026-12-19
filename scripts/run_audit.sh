@@ -123,6 +123,10 @@ crate_headline() {
   fi
   if awk -F'\t' '$2=="version-not-on-registry"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
     printf 'bumps to a version crates.io no longer lists (removed from the registry)'; return; fi
+  if awk -F'\t' '$2=="trustpub-downgrade"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
+    printf 'dropped from OIDC Trusted Publishing to a manual API token'; return; fi
+  if awk -F'\t' '$2=="trustpub-repo-changed"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
+    printf 'changed its OIDC Trusted Publishing source repository'; return; fi
   if awk -F'\t' '$2=="publisher-change"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
     printf 'is now published by a different account'; return; fi
   if awk -F'\t' '$2=="yanked"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
@@ -133,11 +137,17 @@ crate_headline() {
     printf 'was published %s, inside the fresh-version review window' \
       "$(cat "$CDIR/publish_age.txt" 2>/dev/null || printf 'very recently')"; return; fi
   if awk -F'\t' '$1=="critical"&&$2=="new-dep-typosquat"{f=1} END{exit !f}' "$NEWDEP_TSV_F" 2>/dev/null; then
-    printf 'pulls in a brand-new near-miss of a crate you already depend on, whose build script downloads and executes a remote payload'; return; fi
+    printf 'pulls in a brand-new near-miss of a crate you already depend on, whose compile-time code downloads and executes a remote payload'; return; fi
   if awk -F'\t' '$1=="critical"&&$2=="new-dep-build-script"{f=1} END{exit !f}' "$NEWDEP_TSV_F" 2>/dev/null; then
     printf 'pulls in a new dependency whose build script downloads and executes a remote payload'; return; fi
+  if awk -F'\t' '$1=="critical"&&$2=="proc-macro-fetch-exec"{f=1} END{exit !f}' "$NEWDEP_TSV_F" 2>/dev/null; then
+    printf 'pulls in a new proc-macro dependency that downloads and executes a remote payload at compile time'; return; fi
   if awk -F'\t' '$1=="high"&&$2=="new-dep-typosquat"{f=1} END{exit !f}' "$NEWDEP_TSV_F" 2>/dev/null; then
     printf 'pulls in a brand-new dependency whose name is one character from one you already depend on'; return; fi
+  if awk -F'\t' '$2=="proc-macro-fetch-exec"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
+    printf 'has a proc-macro that downloads and executes a remote payload at compile time'; return; fi
+  if awk -F'\t' '$2=="proc-macro-alarm"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
+    printf 'has a proc-macro referencing process / network / fs APIs at compile time'; return; fi
   if awk -F'\t' '$2=="build-script"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
     printf 'added or changed a build script that runs at compile time'; return; fi
   if awk -F'\t' '$2=="proc-macro"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
@@ -439,6 +449,11 @@ while IFS= read -r _line || [ -n "$_line" ]; do
         sed 's/```/`​``/g' "$CDIR/build_rs.diff"
         printf '\n```\n</details>\n\n'
       fi
+      if [ -s "$CDIR/proc_macro_excerpt.txt" ]; then
+        printf '<details><summary>📄 show proc-macro excerpt</summary>\n\n```rust\n'
+        sed 's/```/`​``/g' "$CDIR/proc_macro_excerpt.txt"
+        printf '\n```\n</details>\n\n'
+      fi
     fi
     if [ -s "$DEP_TSV_F" ]; then
       capdeps="$(awk -F'\t' '$1=="medium"{print $2}' "$DEP_TSV_F" | paste -sd', ' -)"
@@ -460,6 +475,15 @@ while IFS= read -r _line || [ -n "$_line" ]; do
           x="$CDIR/newdeps/$d-$v/build_rs_excerpt.txt"
           if [ -s "$x" ]; then
             printf '<details><summary>📄 show build script of `%s` %s</summary>\n\n```rust\n' "$d" "$v"
+            sed 's/```/`​``/g' "$x"
+            printf '\n```\n</details>\n\n'
+          fi
+        done
+      awk -F'\t' '$2=="proc-macro-fetch-exec" && ($1=="critical"||$1=="medium") {print $3 "\t" $4}' "$NEWDEP_TSV_F" \
+      | while IFS=$'\t' read -r d v; do
+          x="$CDIR/newdeps/$d-$v/proc_macro_excerpt.txt"
+          if [ -s "$x" ]; then
+            printf '<details><summary>📄 show proc-macro excerpt of `%s` %s</summary>\n\n```rust\n' "$d" "$v"
             sed 's/```/`​``/g' "$x"
             printf '\n```\n</details>\n\n'
           fi
@@ -555,6 +579,21 @@ OVERALL="$OVERALL" FAIL_ON="$FAIL_ON" RECOMMENDATION="$RECOMMENDATION" \
 AUDITED="$CRATES_DONE" FLAGGED="$FLAGGED" \
 python3 "$HERE/build_report.py" "$WORK/crates" "$WORK/audited.list" > "$REPORT" 2>>"$WORK/report.log"
 
+# --- SARIF 2.1.0 report (GitHub Code Scanning) -----------------------------
+case "${MANIFEST_DIR:-.}" in
+  "" | ".") LOCKPATH="Cargo.lock" ;;
+  *)        LOCKPATH="${MANIFEST_DIR%/}/Cargo.lock" ;;
+esac
+LOCKFILE="${RSA_LOCKFILE:-$LOCKPATH}"
+SARIF_NAME="${RSA_SARIF_FILE:-audit-report.sarif}"
+case "$SARIF_NAME" in
+  /*|[A-Za-z]:/*|[A-Za-z]:\\*) SARIF="$SARIF_NAME" ;;
+  *) SARIF="$WORK/$SARIF_NAME" ;;
+esac
+mkdir -p "$(dirname "$SARIF")"
+python3 "$HERE/build_sarif.py" "$REPORT" "$LOCKFILE" --lockfile-uri "$LOCKPATH" \
+  > "$SARIF" 2>>"$WORK/report.log"
+
 log "run_audit: overall=$OVERALL crates=$CRATES_DONE flagged=$FLAGGED_COUNT reco=$RECOMMENDATION advisories=$ADVISORY_COUNT"
 set_output "tier=$OVERALL"
 set_output "audited=$CRATES_DONE"
@@ -564,6 +603,7 @@ set_output "advisories=$ADVISORY_COUNT"
 set_output "recommendation=$RECOMMENDATION"
 set_output "complete=$COMPLETE"
 set_output "report=$REPORT"
+set_output "sarif=$SARIF"
 
 OVERALL_TIER="$OVERALL" OVERALL_CRATE="$OVERALL_CRATE" OVERALL_REASON="$OVERALL_REASON" \
 CRATE_COUNT="$CRATES_DONE" FLAGGED_COUNT="$FLAGGED_COUNT" ADVISORY_COUNT="$ADVISORY_COUNT" \

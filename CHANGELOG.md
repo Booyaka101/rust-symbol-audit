@@ -4,6 +4,61 @@ All notable changes to **rust-symbol-audit** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.7.0] - 2026-12-19
+
+Closes three compile-time, provenance, and Code Scanning gaps: proc-macro
+`src/**/*.rs` payload scanning, crates.io OIDC Trusted Publishing downgrade and
+repository-change detection, and native SARIF 2.1.0 output for GitHub Code
+Scanning.
+
+### Added
+
+- **Proc-macro source scanning (`code_scan.py --dir`, `lib.sh`,
+  `inspect_source.sh`, `inspect_new_dep.sh`).** Whenever an audited crate or
+  newly-pulled transitive dependency declares `proc-macro = true`,
+  `code_scan.py` now scans all `.rs` files under `src/` plus any custom
+  `[lib] path` in `Cargo.toml`, skipping `tests/`, `benches/`, and `examples/`.
+  Rust comments are stripped while preserving string literals and exact line
+  numbers, and scans are bounded to 512 KB per file and 100 `.rs` files.
+  Download-and-execute payloads in young or low-download proc-macros (and newly
+  introduced fetch-exec/alarm APIs in audited proc-macros) escalate to
+  `critical` (`proc-macro-fetch-exec` / `proc-macro-alarm`) with a bounded
+  12-line inline source excerpt in the PR comment. Established transitive
+  proc-macros with fetch+exec tier `medium` for `proc-macro-fetch-exec`
+  alongside the existing `high` `new-dep-proc-macro` finding. Sign-off ratchet
+  rules match `build.rs` (only a sign-off for the dependency itself clears a
+  transitive proc-macro finding).
+- **crates.io OIDC Trusted Publishing checks (`provenance.sh`).** Inspects
+  `versions[].trustpub_data` from the already-fetched crates.io response (zero
+  extra HTTP requests), supporting live GitHub (`provider` + `repository` +
+  `run_id`), live GitLab (`provider` + `project_path` + `job_id`), and
+  `category` alias shapes. Emits unsuppressible `high` findings for
+  `trustpub-downgrade` (OIDC Trusted Publishing dropped to a manual API token)
+  and `trustpub-repo-changed` (publishing provider or repository changed), plus
+  a `none`-tier `trustpub-verified` note when verified without downgrade.
+- **SARIF 2.1.0 output (`build_sarif.py`, `run_audit.sh`, `action.yml`).**
+  Stdlib-only converter turning `audit-report.json` and `Cargo.lock` into valid
+  SARIF 2.1.0 with stable `RSA/*` rule IDs, `critical`/`high` mapped to `error`
+  and `medium` to `warning`, exact `[[package]]` line numbers matched on
+  `(name, version)` (with line-1 fallback when absent), and empty `results: []`
+  on clean audits. Added the `sarif` action output, optional `sarif-file` input
+  (default `audit-report.sarif`), and automatic artifact upload alongside
+  `audit-report.json`.
+- **Regression coverage (`test/run_local.sh`, `test/test_code_scan.py`,
+  `test/test_sarif.py`).** Added unit tests and Tests AK-AN covering proc-macro
+  source scanning, comment and `tests/`/`benches/`/`examples/` exclusions,
+  bounded inline excerpts, transitive proc-macro sign-off directions, live
+  GitHub/GitLab/alias `trustpub_data` checks and unsuppressible ratchet
+  behavior, and SARIF 2.1.0 schema and multi-version `Cargo.lock` line lookup.
+  Local suite: 60 Python unit tests + 160 shell checks.
+
+### Fixed
+
+- **`build_report.py` on Windows/MSYS.** When `audited.list` carries MSYS POSIX
+  paths (such as `/tmp/...`), `build_report.py` now resolves the crate
+  directory basename under the converted `crates_dir` argument instead of
+  silently dropping crates from `audit-report.json`.
+
 ## [3.6.1] - 2026-10-25
 
 ### Fixed

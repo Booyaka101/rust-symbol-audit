@@ -58,14 +58,19 @@ publishes it, or ship a known vuln?*
    build-script diff**, not just "it changed". Symbol-diffing is blind to this.
    Whether that build script is `high` or `critical` is decided by reading its
    **code**, with comments stripped: 23 of 224 real build scripts were being
-   escalated purely for linking to a rust-lang issue in a comment.
+   escalated purely for linking to a rust-lang issue in a comment. For
+   `proc-macro = true` crates, `code_scan.py` also scans `src/**/*.rs` (and any
+   custom `[lib] path`, skipping `tests/`, `benches/`, and `examples/`) with
+   comments stripped and escalates fetch+exec or alarm APIs to `critical` with
+   a bounded 12-line inline excerpt.
 3. **Dependency tree** — crates the bump **newly pulls into your build**, and for
-   each one it reads the crate's **actual source**: a **`build.rs`** that both
+   each one it reads the crate's **actual source**: a **`build.rs`** or
+   **`proc-macro = true`** crate source (`src/**/*.rs`) that both
    fetches something remote *and* executes it, a switch to **`proc-macro = true`**,
    a **`links =`** native lib, plus the crate's **age and download count** from
-   crates.io. A downloader build script in a **young or barely-downloaded** crate
-   is `critical` with the excerpt shown inline; the same script in an
-   established, widely-used crate is `medium`; a build script with neither tell
+   crates.io. A downloader build script or proc-macro in a **young or barely-downloaded** crate
+   is `critical` with the excerpt shown inline; the same pattern in an
+   established, widely-used crate tiers `medium` (`proc-macro-fetch-exec` / `new-dep-build-script`); a build script with neither tell
    (the shape `proc-macro2`, `libc` and `serde` all have) is a plain note. This
    is the lane that catches the **2026-08-20 arrayref attack**, where the bumped
    crate was byte-identical and the payload lived entirely in a newly-added
@@ -79,14 +84,18 @@ publishes it, or ship a known vuln?*
    as well, using the lockfile from before the PR to decide what is genuinely
    new.
 4. **Provenance** *(network)* — via the crates.io API: a version **published by a
-   different account** than before, a crate with **no source repository**, a
+   different account** than before, a **crates.io OIDC Trusted Publishing downgrade**
+   (`trustpub-downgrade`, when a crate published via GitHub/GitLab OIDC drops back
+   to a manual API token) or **Trusted Publishing source change**
+   (`trustpub-repo-changed`), a crate with **no source repository**, a
    **yanked** version, a version **crates.io no longer lists** (deleted from the
    registry — how crates.io responds to a malicious publish), or a version
    **published within the last 24 hours** (`min-publish-age-hours`) — the
    arrayref/internment/append-only-vec malicious versions of 2026-08-20 were
    caught and removed within 86–107 minutes, so a version that young hasn't
    been through that window yet. This is what real supply-chain attacks look
-   like first. The comment also shows each bump's publish age inline.
+   like first. The comment also shows each bump's publish age inline, and none
+   of these provenance findings can be suppressed by a review-ledger sign-off.
 5. **Advisories** *(network)* — via OSV.dev (RustSec): known vulnerabilities
    against the exact new version.
 
@@ -209,6 +218,7 @@ not isolate them from other environment variables, files, or runner credentials.
 | `min-publish-age-hours` | `24` | Tier a bumped version published less than this many hours ago as `high` (`fresh-version`). `0` keeps the publish-age note in the comment but never tiers it. |
 | `comment` | `true` | Post the report as a PR comment. `false` = summary-only mode (still writes the job summary, sets outputs, and can `fail-on`). |
 | `manifest-dir` | `.` | Directory holding the `Cargo.lock` to watch, for monorepos / non-root workspaces (e.g. `backend`). Also point the workflow's `paths:` filter at `<dir>/Cargo.lock`. |
+| `sarif-file` | `audit-report.sarif` | Filename (under the runner temp work dir, or an absolute path) for the SARIF 2.1.0 report. |
 
 ### Outputs
 
@@ -222,6 +232,7 @@ not isolate them from other environment variables, files, or runner credentials.
 | `recommendation` | `auto-merge` (tier none and complete inspection) or `review`. Capped or failed inspection always requires review, without changing risk tiers. |
 | `complete` | `true` when all non-ignored changes received build, symbol, source and enabled registry checks within the caps; otherwise `false`. Not a guarantee of detection completeness. |
 | `report` | Path to the machine-readable `audit-report.json` evidence file. |
+| `sarif` | Path to the SARIF 2.1.0 report (`audit-report.sarif`) mapped to exact `Cargo.lock` lines for GitHub Code Scanning. |
 
 The JSON report includes `complete` and `incomplete_reasons`. Evidence is uploaded
 even when `fail-on` makes the audit step fail. Explicitly ignored crates do not
@@ -253,11 +264,35 @@ The report's `incomplete_reasons` describes the problem; `config.log` in the
 audit work directory contains parser and regex diagnostics. A valid rule that
 matches every finding still works as an intentional suppression.
 
-### Compliance / SLSA evidence
+### Compliance / SLSA evidence and GitHub Code Scanning (SARIF 2.1.0)
 
 Every run writes `audit-report.json` (overall verdict + every finding, per crate
-and lane) and uploads it as a workflow artifact — the record that the dependency
-change was reviewed.
+and lane) and `audit-report.sarif` (SARIF 2.1.0 mapped to the exact `[[package]]`
+line of each flagged crate in `Cargo.lock`), uploading both as a workflow
+artifact. To surface alerts directly in GitHub Security Code Scanning, pass
+`steps.audit.outputs.sarif` to `github/codeql-action/upload-sarif@v3`:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write        # upload SARIF to GitHub Code Scanning
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: audit
+        uses: booyaka101/rust-symbol-audit@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - if: always() && steps.audit.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.audit.outputs.sarif }}
+```
 
 ## Run it locally
 
@@ -266,7 +301,7 @@ lister (GNU `nm`, or `rustup component add llvm-tools` → `llvm-nm`, auto-detec
 on Windows). In **Git Bash**:
 
 ```bash
-bash test/run_local.sh      # -> RESULT: 136 passed, 0 failed / ALL GREEN
+bash test/run_local.sh      # -> RESULT: 160 passed, 0 failed / ALL GREEN
 ```
 
 Exercises all five lanes, the ledger ratchet, config suppression, gating, the
