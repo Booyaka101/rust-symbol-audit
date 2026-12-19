@@ -17,7 +17,7 @@ from pathlib import PureWindowsPath
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 INFO_URI = "https://github.com/Booyaka101/rust-symbol-audit"
-TOOL_VERSION = "3.6.1"
+TOOL_VERSION = "3.7.0"
 
 TIER_TO_LEVEL = {
     "critical": "error",
