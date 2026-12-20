@@ -4,6 +4,36 @@ All notable changes to **rust-symbol-audit** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.8.0] - 2026-12-20
+
+Replaces unsandboxed Linux probe builds with a kernel-enforced build sandbox
+(`Landlock + seccomp-bpf + unprivileged CLONE_NEWNET + canary credentials`)
+and surfaces observed compile-time `build.rs` and proc-macro behavior in PR
+comments, `audit-report.json`, and SARIF 2.1.0.
+
+### Added
+
+- **Linux kernel-enforced build sandbox (`scripts/sandbox_trace.py`, `scripts/build_crate.sh`).**
+  Shares the exact Linux kernel sandbox runner and unified schema v1 JSON
+  capability trace (`{ schema, exec, net, cred_read, fs_write, blocked, sandbox }`)
+  with `npm-script-lens`. Splits dependency fetching (`cargo fetch` outside the
+  sandbox, never executing `build.rs` or proc-macros) from offline compilation
+  (`cargo build --offline` inside Landlock FS/TCP/IPC confinement, seccomp-bpf
+  arch checks + `io_uring_setup`/`ptrace`/raw socket blocks + active `EACCES`
+  denial of IPv4/IPv6 network syscalls, unprivileged `CLONE_NEWUSER | CLONE_NEWNET`
+  when permitted, and `inotify`-watched canary credentials). Auto-enforces on
+  Linux with fail-closed behavior on unsupported Linux kernels, supports
+  `--sandbox` / `sandbox: require` to fail closed on any unsupported OS, and
+  exposes `--allow-unsandboxed` / `sandbox: off` as an explicit opt-out.
+- **Compile-time sandbox trace findings (`scripts/parse_sandbox_trace.py`, `scripts/run_audit.sh`, `scripts/build_report.py`, `scripts/build_sarif.py`, `action.yml`).**
+  Parses `sandbox_trace.json` even when a blocked `build.rs` panics, filters
+  standard Rust/C build toolchain binaries and Cargo cache lock probes, adds a
+  `Compile-time sandbox trace (kernel-enforced)` section to PR comments, records
+  `sandbox_trace` and `sandbox_findings` in `audit-report.json`, maps findings
+  to SARIF rules `RSA/sandbox-net`, `RSA/sandbox-cred-read`,
+  `RSA/sandbox-fs-escape`, and `RSA/sandbox-exec`, and adds the `sandbox`
+  action input (`auto` | `require` | `off`).
+
 ## [3.7.0] - 2026-12-19
 
 Closes three compile-time, provenance, and Code Scanning gaps: proc-macro
