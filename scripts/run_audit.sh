@@ -144,6 +144,14 @@ crate_headline() {
     printf 'pulls in a new proc-macro dependency that downloads and executes a remote payload at compile time'; return; fi
   if awk -F'\t' '$1=="high"&&$2=="new-dep-typosquat"{f=1} END{exit !f}' "$NEWDEP_TSV_F" 2>/dev/null; then
     printf 'pulls in a brand-new dependency whose name is one character from one you already depend on'; return; fi
+  if awk -F'\t' '$1=="critical"&&$2=="sandbox-net"{f=1} END{exit !f}' "$SANDBOX_TSV_F" 2>/dev/null; then
+    printf 'attempted outbound network access during sandboxed compile-time build'; return; fi
+  if awk -F'\t' '$1=="critical"&&$2=="sandbox-cred-read"{f=1} END{exit !f}' "$SANDBOX_TSV_F" 2>/dev/null; then
+    printf 'accessed canary credentials during sandboxed compile-time build'; return; fi
+  if awk -F'\t' '$1=="critical"&&$2=="sandbox-fs-escape"{f=1} END{exit !f}' "$SANDBOX_TSV_F" 2>/dev/null; then
+    printf 'attempted to write outside the build sandbox during compile-time execution'; return; fi
+  if awk -F'\t' '$2=="sandbox-exec"{f=1} END{exit !f}' "$SANDBOX_TSV_F" 2>/dev/null; then
+    printf 'spawned unexpected processes during sandboxed compile-time build'; return; fi
   if awk -F'\t' '$2=="proc-macro-fetch-exec"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
     printf 'has a proc-macro that downloads and executes a remote payload at compile time'; return; fi
   if awk -F'\t' '$2=="proc-macro-alarm"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
@@ -203,7 +211,9 @@ while IFS= read -r _line || [ -n "$_line" ]; do
   # Clear their cached rendering/evidence before deciding which lanes to run.
   : > "$CDIR/advisory.filtered"
   : > "$CDIR/provenance.filtered"
+  : > "$CDIR/sandbox.filtered"
   : > "$CDIR/publish_age.txt"
+  rm -f "$CDIR/sandbox_findings.tsv" "$CDIR/sandbox_summary.json"
   printf 'disabled\n' > "$CDIR/advisory_status.txt"
   printf 'disabled\n' > "$CDIR/provenance_status.txt"
   log "=== auditing $name : ${oldv:-<new>} -> $newv ==="
@@ -220,6 +230,17 @@ while IFS= read -r _line || [ -n "$_line" ]; do
   fi
   [ -z "$NEW_ERR" ] || incomplete "$name $newv could not be built for symbol inspection"
   [ -z "$OLD_ERR" ] || incomplete "$name $oldv could not be built for the symbol baseline"
+
+  # sandbox trace lane (parsed even when build failed, e.g. blocked build.rs panic)
+  SANDBOX_TSV_F="$CDIR/sandbox.filtered"; : > "$SANDBOX_TSV_F"
+  if [ -f "$CDIR/new/sandbox_trace.json" ]; then
+    if python3 "$HERE/parse_sandbox_trace.py" "$CDIR/new/sandbox_trace.json" \
+        "$CDIR/sandbox_findings.tsv" "$CDIR/sandbox_summary.json" 2>>"$CDIR/build.log"; then
+      apply_allow "$name" "$CDIR/sandbox_findings.tsv" > "$SANDBOX_TSV_F" 2>/dev/null || true
+    else
+      incomplete "$name $newv sandbox trace could not be parsed"
+    fi
+  fi
 
   # capability lanes (allow-filtered) -----------------------------------------
   "$HERE/inspect_source.sh" "$name" "${oldv:-}" "$newv" "$CDIR" >/dev/null 2>>"$CDIR/build.log" \
@@ -337,10 +358,11 @@ while IFS= read -r _line || [ -n "$_line" ]; do
     fi
   }
   HAD_CAP=0
-  { [ -s "$SRC_TSV_F" ] || [ -s "$RISK_TSV_F" ] || awk -F'\t' '$1=="medium"{f=1} END{exit !f}' "$DEP_TSV_F" 2>/dev/null; } && HAD_CAP=1
-  ledger_filter "$SRC_TSV_F"; ledger_filter "$DEP_TSV_F"; ledger_filter "$RISK_TSV_F"
+  { [ -s "$SRC_TSV_F" ] || [ -s "$SANDBOX_TSV_F" ] || [ -s "$RISK_TSV_F" ] || awk -F'\t' '$1=="medium"{f=1} END{exit !f}' "$DEP_TSV_F" 2>/dev/null; } && HAD_CAP=1
+  ledger_filter "$SRC_TSV_F"; ledger_filter "$SANDBOX_TSV_F"; ledger_filter "$DEP_TSV_F"; ledger_filter "$RISK_TSV_F"
 
   SRC_TIER="$(max_tier "$SRC_TSV_F")"
+  SANDBOX_TIER="$(max_tier "$SANDBOX_TSV_F")"
   DEP_TIER="$(max_tier "$DEP_TSV_F")"
   MATCH_COUNT="$(count_lines "$RISK_TSV_F")"
   SYM_TIER="$(max_tier "$RISK_TSV_F")"
@@ -377,7 +399,7 @@ while IFS= read -r _line || [ -n "$_line" ]; do
 
   # crate tier ----------------------------------------------------------------
   CTIER="none"
-  for t in "$SYM_TIER" "$SRC_TIER" "$DEP_TIER" "$NEWDEP_TIER" "$PROV_TIER" "$ADV_TIER"; do
+  for t in "$SYM_TIER" "$SRC_TIER" "$SANDBOX_TIER" "$DEP_TIER" "$NEWDEP_TIER" "$PROV_TIER" "$ADV_TIER"; do
     [ "$(tier_rank "$t")" -gt "$(tier_rank "$CTIER")" ] && CTIER="$t"
   done
   if [ "$(tier_rank "$CTIER")" -gt "$(tier_rank "$OVERALL")" ]; then
@@ -435,6 +457,14 @@ while IFS= read -r _line || [ -n "$_line" ]; do
         [ -n "$t" ] || continue
         printf '%s%s %s\n' '- ' "$(tier_emoji "$t")" "$detail"
       done < "$PROV_TSV_F"
+      printf '\n'
+    fi
+    if [ -s "$SANDBOX_TSV_F" ]; then
+      printf '**Compile-time sandbox trace (kernel-enforced):**\n\n'
+      while IFS=$'\t' read -r t kind detail; do
+        [ -n "$t" ] || continue
+        printf '%s%s **%s** — %s\n' '- ' "$(tier_emoji "$t")" "$kind" "$detail"
+      done < "$SANDBOX_TSV_F"
       printf '\n'
     fi
     if [ -s "$SRC_TSV_F" ]; then

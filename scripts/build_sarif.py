@@ -193,6 +193,38 @@ RULE_SPECS = [
         "error",
         "7.5",
     ),
+    (
+        "RSA/sandbox-net",
+        "SandboxNetworkAttempt",
+        "Compile-time build code attempted outbound network access inside the kernel sandbox.",
+        "During sandboxed compilation (Landlock + seccomp-bpf + netns), build.rs or a proc-macro attempted a blocked outbound network syscall.",
+        "error",
+        "9.5",
+    ),
+    (
+        "RSA/sandbox-cred-read",
+        "SandboxCredentialRead",
+        "Compile-time build code accessed canary credential files or environment tokens.",
+        "During sandboxed compilation, build.rs or a proc-macro read a synthetic canary credential file or leaked a canary secret token.",
+        "error",
+        "9.5",
+    ),
+    (
+        "RSA/sandbox-fs-escape",
+        "SandboxFilesystemEscape",
+        "Compile-time build code attempted to write outside the allowed build sandbox.",
+        "During sandboxed compilation, build.rs or a proc-macro attempted a filesystem write outside allowed workdir/target paths, blocked by Landlock.",
+        "error",
+        "9.0",
+    ),
+    (
+        "RSA/sandbox-exec",
+        "SandboxUnexpectedExec",
+        "Compile-time build code spawned an unexpected subprocess inside the kernel sandbox.",
+        "During sandboxed compilation, build.rs or a proc-macro spawned a process outside the standard Rust/C build toolchain.",
+        "error",
+        "8.5",
+    ),
 ]
 
 RULE_INDEX = {spec[0]: idx for idx, spec in enumerate(RULE_SPECS)}
@@ -214,6 +246,14 @@ NEWDEP_KIND_RULE = {
     "new-dep-no-source-repo": "RSA/no-source-repo",
     "new-dep-proc-macro": "RSA/proc-macro",
     "new-dep-native-link": "RSA/native-link",
+}
+
+SANDBOX_KIND_RULE = {
+    "sandbox-net": "RSA/sandbox-net",
+    "sandbox-cred-read": "RSA/sandbox-cred-read",
+    "sandbox-fs-escape": "RSA/sandbox-fs-escape",
+    "sandbox-exec": "RSA/sandbox-exec",
+    "sandbox-timeout": "RSA/compile-time",
 }
 
 NAME_RX = re.compile(r'^name\s*=\s*"([^"]+)"')
@@ -387,6 +427,13 @@ def convert_report(report, lock_locations, lockfile_uri, tool_version=TOOL_VERSI
             kind = ct.get("kind", "")
             detail = ct.get("detail", "")
             rule_id = rule_for_compile_time(kind, tier)
+            emit(rule_id, tier, f"{crate} {new_ver}: [{kind}] {detail}", f"{kind}:{detail}")
+
+        for sb in crate_rec.get("sandbox_findings") or []:
+            tier = sb.get("tier", "")
+            kind = sb.get("kind", "")
+            detail = sb.get("detail", "")
+            rule_id = SANDBOX_KIND_RULE.get(kind, "RSA/compile-time")
             emit(rule_id, tier, f"{crate} {new_ver}: [{kind}] {detail}", f"{kind}:{detail}")
 
         for nd in crate_rec.get("new_dependencies") or []:

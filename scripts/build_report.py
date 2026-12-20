@@ -42,6 +42,14 @@ def crate_record(cdir):
         except FileNotFoundError:
             return 'unavailable'
 
+    sandbox_trace = None
+    sandbox_summary_path = os.path.join(cdir, "sandbox_summary.json")
+    try:
+        with open(sandbox_summary_path, encoding="utf-8") as fh:
+            sandbox_trace = json.load(fh)
+    except (FileNotFoundError, json.JSONDecodeError):
+        sandbox_trace = None
+
     rec = {
         "crate": name,
         "old": old or None,
@@ -56,6 +64,9 @@ def crate_record(cdir):
                        if t != "none"],
         "compile_time": [{"tier": t, "kind": k, "detail": d}
                          for (t, k, d) in read_cols(os.path.join(cdir, "source_findings.filtered"), 3)],
+        "sandbox_findings": [{"tier": t, "kind": k, "detail": d}
+                             for (t, k, d) in read_cols(os.path.join(cdir, "sandbox.filtered"), 3)],
+        "sandbox_trace": sandbox_trace,
         "dependencies": [{"tier": t, "name": n}
                          for (t, n) in read_cols(os.path.join(cdir, "dep_findings.filtered"), 2)],
         "new_dependencies": [{"tier": t, "kind": k, "crate": d or None, "version": v or None,
