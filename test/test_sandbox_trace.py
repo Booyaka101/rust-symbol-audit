@@ -72,6 +72,7 @@ class SandboxTraceUnitTests(unittest.TestCase):
             fs_write=[
                 {"path": "/tmp/target/release/libdemo.rlib", "syscall": "openat", "outside_workdir": False, "blocked": False},
                 {"path": "/home/runner/.cargo/.global-cache", "syscall": "openat", "outside_workdir": True, "blocked": True},
+                {"path": "/home/runner/.cargo/.package-cache-mutate", "syscall": "openat", "outside_workdir": True, "blocked": True},
             ],
         )
         findings, summary = parse_sandbox_trace.analyze_trace(trace)

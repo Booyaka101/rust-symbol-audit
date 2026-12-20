@@ -79,24 +79,16 @@ CRITICAL_EXEC_BINS = frozenset({
 
 
 # Cargo opens its own cache/lock metadata files under $CARGO_HOME even in
-# --offline mode. When Landlock denies writes to $CARGO_HOME, Cargo degrades
+# --offline mode (.package-cache, .package-cache-mutate, .package-cache-lock,
+# .global-cache*). When Landlock denies writes to $CARGO_HOME, Cargo degrades
 # gracefully; these internal Cargo cache probes are not build-script escapes.
-BENIGN_CARGO_CACHE_FILES = frozenset({
-    ".global-cache",
-    ".global-cache-wal",
-    ".global-cache-shm",
-    ".package-cache",
-    ".package-cache-lock",
-})
-
-
 def _is_benign_cargo_cache_write(path_str: str) -> bool:
     norm = path_str.replace("\\", "/")
     base = posixpath.basename(norm)
-    if base not in BENIGN_CARGO_CACHE_FILES:
-        return False
     parent = posixpath.basename(posixpath.dirname(norm))
-    return parent == ".cargo" or "/cargo" in norm.lower()
+    if not (parent == ".cargo" or "/cargo" in norm.lower()):
+        return False
+    return base.startswith(".package-cache") or base.startswith(".global-cache")
 
 
 def validate_trace(trace: dict) -> dict:
