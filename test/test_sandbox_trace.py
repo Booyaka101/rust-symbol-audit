@@ -71,6 +71,7 @@ class SandboxTraceUnitTests(unittest.TestCase):
             ],
             fs_write=[
                 {"path": "/tmp/target/release/libdemo.rlib", "syscall": "openat", "outside_workdir": False, "blocked": False},
+                {"path": "/home/runner/.cargo/.global-cache", "syscall": "openat", "outside_workdir": True, "blocked": True},
             ],
         )
         findings, summary = parse_sandbox_trace.analyze_trace(trace)
@@ -223,6 +224,7 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
             **env,
             "LOCKDIFF_TSV": str(lockdiff),
             "WORK": str(run_work),
+            "RSA_TARGET_DIR": str(run_work / "cargo-target"),
             "RSA_CHECK_PROVENANCE": "0",
             "RSA_CHECK_ADVISORIES": "0",
             "RSA_DRY_RUN": "1",
