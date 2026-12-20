@@ -194,12 +194,34 @@ the `recommendation` output).
 The action requires Python 3.11 or later for Cargo manifest parsing.
 `ubuntu-latest` includes it.
 
-**Runner safety:** symbol analysis builds dependencies, which executes their
-build scripts and proc-macros before the final verdict. This is not a sandbox.
-Use disposable, unprivileged runners, do not expose secrets to the audit job,
+**Runner safety and kernel build sandbox:** symbol analysis builds dependencies,
+which executes their `build.rs` scripts and proc-macros. On Linux (`ubuntu-latest`),
+`scripts/build_crate.sh` splits resolution (`cargo fetch` outside the sandbox,
+without compiling or running untrusted code) from compilation (`cargo build --offline`
+inside `scripts/sandbox_trace.py`):
+
+- **Landlock LSM** (ABI v1..v6+): confines filesystem writes to the probe workdir
+  and shared target dir, mounts `$CARGO_HOME`, `$RUSTUP_HOME`, and system paths
+  read-only, denies TCP bind/connect at ABI >= 4, and scopes IPC at ABI >= 6.
+- **seccomp-bpf** (`PR_SET_NO_NEW_PRIVS` + `SECCOMP_MODE_FILTER`): verifies syscall
+  architecture, blocks `io_uring_setup`/`ptrace`/raw sockets, denies IPv4/IPv6
+  `connect`/`bind`/`sendto`/`sendmsg` with `EACCES`, and traces `execve`, network,
+  and write-intent syscalls.
+- **Unprivileged `CLONE_NEWUSER | CLONE_NEWNET`** when permitted by the host kernel.
+- **Canary credentials**: scrubs host secrets from the build environment and places
+  synthetic credential files in a temporary `$HOME` watched via `inotify`.
+
+Observed `build.rs` and proc-macro activity is recorded in the unified schema v1
+JSON capability trace (`{ schema, exec, net, cred_read, fs_write, blocked, sandbox }`,
+shared with `npm-script-lens`) and surfaced in the PR comment, `audit-report.json`,
+and SARIF (`RSA/sandbox-net`, `RSA/sandbox-cred-read`, `RSA/sandbox-fs-escape`,
+`RSA/sandbox-exec`).
+
+Sandboxing is enforced automatically on Linux (`sandbox: auto`, failing closed if the
+kernel lacks Landlock or seccomp-bpf unless `--allow-unsandboxed` / `sandbox: off` is
+set). Set `sandbox: require` (`--sandbox`) to fail closed on non-Linux hosts as well.
+Still use disposable, unprivileged runners, avoid exposing secrets to the audit job,
 and never run untrusted dependency changes with `pull_request_target` privileges.
-The build subprocesses do not receive `GH_TOKEN` or `GITHUB_TOKEN`, but this does
-not isolate them from other environment variables, files, or runner credentials.
 
 ### Inputs
 
@@ -219,6 +241,7 @@ not isolate them from other environment variables, files, or runner credentials.
 | `comment` | `true` | Post the report as a PR comment. `false` = summary-only mode (still writes the job summary, sets outputs, and can `fail-on`). |
 | `manifest-dir` | `.` | Directory holding the `Cargo.lock` to watch, for monorepos / non-root workspaces (e.g. `backend`). Also point the workflow's `paths:` filter at `<dir>/Cargo.lock`. |
 | `sarif-file` | `audit-report.sarif` | Filename (under the runner temp work dir, or an absolute path) for the SARIF 2.1.0 report. |
+| `sandbox` | `auto` | Linux kernel build sandbox mode (`auto`, `require`, or `off`). Enforces Landlock + seccomp-bpf + netns on Linux and records unified capability traces. |
 
 ### Outputs
 
