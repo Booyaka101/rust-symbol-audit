@@ -1,0 +1,66 @@
+{
+  "title": "rust-symbol-audit",
+  "repo_slug": "rust-symbol-audit",
+  "category": "CI / SECURITY",
+  "meta_right": "v3.8.0 · GH ACTION · MIT",
+  "tagline": "A capability-creep triage gate for Rust dependency PRs with a review ratchet you can block merges on.",
+  "schematic": "lint",
+  "status": "ok",
+  "metrics": [
+    ["LANES", "5 checks + sandbox"],
+    ["SANDBOX", "Landlock + seccomp"],
+    ["BUILD.RS FP", "0 / 224 flagged"],
+    ["LOCAL SUITE", "160 passed, 0 failed"]
+  ],
+  "buttons": [
+    {"label": "QUICK START", "primary": true},
+    {"label": "MARKETPLACE"},
+    {"label": "RELEASE v3.8.0"}
+  ],
+  "pipeline": [
+    {
+      "title": "Lockfile Diff",
+      "lines": ["Cargo.lock base..head", "parse_lockdiff.sh"]
+    },
+    {
+      "title": "Kernel Sandbox",
+      "lines": ["cargo build --offline", "Landlock + seccomp"]
+    },
+    {
+      "title": "5 Audit Lanes",
+      "accent": true,
+      "lines": ["symbols, build.rs", "provenance + OSV.dev"]
+    },
+    {
+      "title": "Review Ratchet",
+      "lines": ["reviews.toml ratchet", "cargo-vet import"]
+    },
+    {
+      "title": "PR Gate & SARIF",
+      "lines": ["sticky PR comment", "JSON + SARIF 2.1.0"]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "MEASURED OVER 224 BUILD SCRIPTS",
+    "rows": [
+      {"label": "Local test suite", "pct": 1.0, "value": "160 / 160 passed", "tone": "forest"},
+      {"label": "Naive http(s):// rule", "pct": 0.27, "value": "61 / 224 flagged", "tone": "accent"},
+      {"label": "Comment-URL escalation", "pct": 0.1, "value": "23 / 224 build.rs", "tone": "neutral"},
+      {"label": "Gated build.rs rule", "pct": 0.05, "value": "0 / 224 flagged", "tone": "forest"}
+    ]
+  },
+  "demo": {
+    "title": "rust-symbol-audit · bash",
+    "lines": [
+      {"kind": "cmd", "text": "bash test/run_local.sh"},
+      {"kind": "dim", "text": "lanes: symbols | compile-time | new-deps | provenance | advisories"},
+      {"kind": "out", "text": "sandbox: Landlock + seccomp-bpf + netns + canary creds (offline)"},
+      {"kind": "accent", "text": "HIGH     arrayref 0.3.9 -> 0.3.10   version-not-on-registry"},
+      {"kind": "accent", "text": "HIGH     cap-std  3.4.5 -> 3.4.6    fresh-version (4m old)"},
+      {"kind": "ok", "text": "RESULT: 160 passed, 0 failed / ALL GREEN"}
+    ]
+  },
+  "telemetry": {
+    "github_release": true
+  }
+}
