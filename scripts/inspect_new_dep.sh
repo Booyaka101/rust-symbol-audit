@@ -91,33 +91,10 @@ if [ ! -f "$META" ]; then
   fi
 fi
 
-# AGE_SECS \t DOWNLOADS \t AGE_STR, any field "unknown" when unavailable.
+RSA_BIN="$(rsa_bin)"
+# AGE_SECS \t DOWNLOADS \t HAS_REPO \t AGE_STR, any field "unknown" when unavailable.
 read -r AGE_SECS DOWNLOADS HAS_REPO AGE_STR <<EOF2
-$(PYTHONPATH="$HERE" python3 - "$META" "$DEP" <<'PY'
-import json, os, sys
-from datetime import datetime, timezone
-from agefmt import rel_age
-from registry_data import cratesio
-try:
-    data = cratesio(sys.argv[1], sys.argv[2], versions=False)
-except (OSError, ValueError):
-    data = {}
-c = data.get("crate") or {}
-secs = None
-try:
-    ts = datetime.fromisoformat(str(c.get("created_at")).replace("Z", "+00:00"))
-    secs = (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds()
-except (TypeError, ValueError):
-    pass
-dl = c.get("downloads")
-has_repo = "unknown" if not data else ("1" if c.get("repository") else "0")
-print("%s\t%s\t%s\t%s" % (
-    int(secs) if secs is not None else "unknown",
-    dl if isinstance(dl, int) else "unknown",
-    has_repo,
-    rel_age(max(secs, 0)) if secs is not None else "unknown"))
-PY
-)
+$("$RSA_BIN" depmeta-check "$META" "$DEP")
 EOF2
 
 young=0; low=0; meta_known=0
@@ -174,7 +151,7 @@ fi
 # crate it shadows is one you already depend on. So this only alarms when the
 # youth/adoption gate also trips; otherwise it is a note.
 if [ -n "${RSA_TREE_NAMES:-}" ] && [ -f "${RSA_TREE_NAMES}" ] && [ "${RSA_TYPOSQUAT_DISTANCE:-1}" != "0" ]; then
-  if SQUAT="$(python3 "$HERE/typosquat.py" "$DEP" "$RSA_TREE_NAMES" "${RSA_TYPOSQUAT_DISTANCE:-1}")"; then
+  if SQUAT="$("$RSA_BIN" typosquat "$DEP" "$RSA_TREE_NAMES" "${RSA_TYPOSQUAT_DISTANCE:-1}")"; then
     SQ_DIST="${SQUAT%%	*}"; SQ_NEAR="${SQUAT#*	}"
     if [ "$young" -eq 1 ] || [ "$low" -eq 1 ]; then
       if [ "$(fact fetch_exec "$FACTS")" = "1" ] || [ "$(fact pm_fetch_exec "$FACTS")" = "1" ]; then

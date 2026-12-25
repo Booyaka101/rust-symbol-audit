@@ -57,10 +57,13 @@ if [ ! -s "$LOCKDIFF_TSV" ]; then
   exit 0
 fi
 
+RSA_BIN="$(rsa_bin)"
+export RSA_BIN
+
 # --- config (ignore/allow) -------------------------------------------------
 CONFIG_NORM="$WORK/config.norm"; : > "$CONFIG_NORM"
 if [ -f "$RSA_CONFIG" ]; then
-  if ! python3 "$HERE/read_config.py" "$RSA_CONFIG" > "$CONFIG_NORM" 2>>"$WORK/config.log"; then
+  if ! "$RSA_BIN" read-config "$RSA_CONFIG" > "$CONFIG_NORM" 2>>"$WORK/config.log"; then
     : > "$CONFIG_NORM"
     incomplete "could not parse config $RSA_CONFIG; no config suppressions applied"
   fi
@@ -69,7 +72,7 @@ fi
 # --- review ledger + cargo-vet import --------------------------------------
 REVIEWS_NORM="$WORK/reviews.norm"; : > "$REVIEWS_NORM"
 if [ -f "$REVIEWS" ]; then
-  if ! python3 "$HERE/read_reviews.py" "$REVIEWS" > "$REVIEWS_NORM" 2>>"$WORK/config.log"; then
+  if ! "$RSA_BIN" read-reviews "$REVIEWS" > "$REVIEWS_NORM" 2>>"$WORK/config.log"; then
     : > "$REVIEWS_NORM"
     incomplete "could not parse review ledger $REVIEWS; no ledger suppressions applied"
   fi
@@ -79,7 +82,7 @@ fi
 # sign-offs too (appended to the same normalized ledger).
 VET_AUDITS="${VET_AUDITS:-supply-chain/audits.toml}"
 if [ -f "$VET_AUDITS" ]; then
-  if python3 "$HERE/read_vet.py" "$VET_AUDITS" > "$WORK/vet.norm" 2>>"$WORK/config.log"; then
+  if "$RSA_BIN" read-vet "$VET_AUDITS" > "$WORK/vet.norm" 2>>"$WORK/config.log"; then
     cat "$WORK/vet.norm" >> "$REVIEWS_NORM"
   else
     incomplete "could not parse cargo-vet audits $VET_AUDITS; no cargo-vet suppressions applied"
@@ -234,7 +237,7 @@ while IFS= read -r _line || [ -n "$_line" ]; do
   # sandbox trace lane (parsed even when build failed, e.g. blocked build.rs panic)
   SANDBOX_TSV_F="$CDIR/sandbox.filtered"; : > "$SANDBOX_TSV_F"
   if [ -f "$CDIR/new/sandbox_trace.json" ]; then
-    if python3 "$HERE/parse_sandbox_trace.py" "$CDIR/new/sandbox_trace.json" \
+    if "$RSA_BIN" parse-sandbox-trace "$CDIR/new/sandbox_trace.json" \
         "$CDIR/sandbox_findings.tsv" "$CDIR/sandbox_summary.json" 2>>"$CDIR/build.log"; then
       apply_allow "$name" "$CDIR/sandbox_findings.tsv" > "$SANDBOX_TSV_F" 2>/dev/null || true
     else
@@ -607,7 +610,7 @@ fi
 REPORT="$WORK/audit-report.json"
 OVERALL="$OVERALL" FAIL_ON="$FAIL_ON" RECOMMENDATION="$RECOMMENDATION" \
 AUDITED="$CRATES_DONE" FLAGGED="$FLAGGED" \
-python3 "$HERE/build_report.py" "$WORK/crates" "$WORK/audited.list" > "$REPORT" 2>>"$WORK/report.log"
+"$RSA_BIN" build-report "$WORK/crates" "$WORK/audited.list" > "$REPORT" 2>>"$WORK/report.log"
 
 # --- SARIF 2.1.0 report (GitHub Code Scanning) -----------------------------
 case "${MANIFEST_DIR:-.}" in
@@ -621,7 +624,7 @@ case "$SARIF_NAME" in
   *) SARIF="$WORK/$SARIF_NAME" ;;
 esac
 mkdir -p "$(dirname "$SARIF")"
-python3 "$HERE/build_sarif.py" "$REPORT" "$LOCKFILE" --lockfile-uri "$LOCKPATH" \
+"$RSA_BIN" build-sarif "$REPORT" "$LOCKFILE" --lockfile-uri "$LOCKPATH" \
   > "$SARIF" 2>>"$WORK/report.log"
 
 log "run_audit: overall=$OVERALL crates=$CRATES_DONE flagged=$FLAGGED_COUNT reco=$RECOMMENDATION advisories=$ADVISORY_COUNT"

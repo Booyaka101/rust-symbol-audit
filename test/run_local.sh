@@ -29,9 +29,23 @@ ok()   { echo "  ✅ $1"; PASS=$((PASS+1)); }
 bad()  { echo "  ❌ $1"; FAIL=$((FAIL+1)); }
 have() { grep -qiE "$2" "$1"; }
 
-echo "### Python comment-scanner regressions"
+echo "### Build Rust helper binary"
+cargo build --release --locked --quiet --manifest-path "$PROJECT/Cargo.toml"
+RSA_BIN="$PROJECT/target/release/rust-symbol-audit"
+[ -f "${RSA_BIN}.exe" ] && RSA_BIN="${RSA_BIN}.exe"
+export RSA_BIN
+echo "RSA_BIN  = $RSA_BIN"
+
+echo "### Rust helper unit/integration tests"
+if cargo test --locked --quiet --manifest-path "$PROJECT/Cargo.toml"; then
+  ok "Rust core tests"
+else
+  bad "Rust core tests"
+fi
+
+echo "### Python pipeline and sandbox regressions"
 if python3 -m unittest discover -s "$PROJECT/test" -p 'test_*.py'; then
-  ok "Python scanner and pipeline regressions"
+  ok "Python pipeline and sandbox regressions"
 else
   bad "Python regressions"
 fi
@@ -198,7 +212,7 @@ ignore_crates = ["libc", "netcap"]
 [allow]
 netcap = ["TcpStream", "Command"]
 TOML
-python3 "$SCRIPTS/read_config.py" "$GWORK/cfg.toml" > "$GWORK/norm.txt" 2>"$GWORK/g.log"
+"$RSA_BIN" read-config "$GWORK/cfg.toml" > "$GWORK/norm.txt" 2>"$GWORK/g.log"
 echo "  --- normalized config ---"; sed 's/^/    /' "$GWORK/norm.txt"
 have "$GWORK/norm.txt" 'IGNORE.*netcap'          && ok "read_config emits IGNORE netcap" || bad "IGNORE missing"
 have "$GWORK/norm.txt" 'ALLOW.*netcap.*TcpStream' && ok "read_config emits ALLOW netcap TcpStream" || bad "ALLOW missing"
@@ -376,7 +390,7 @@ have "$QWORK/run/comment_body.md" 'build-time code executed' && ok "comment show
 echo
 
 # ===========================================================================
-echo "### TEST R — read_reviews.py: ALL vs ACCEPT normalization"
+echo "### TEST R — read-reviews: ALL vs ACCEPT normalization"
 R2WORK="$WORK/r2"; mkdir -p "$R2WORK"
 cat > "$R2WORK/reviews.toml" <<'TOML'
 [[review]]
@@ -389,7 +403,7 @@ crate = "bar"
 version = "2.0.0"
 accept = ["TcpStream", "hyper"]
 TOML
-python3 "$SCRIPTS/read_reviews.py" "$R2WORK/reviews.toml" > "$R2WORK/norm.txt"
+"$RSA_BIN" read-reviews "$R2WORK/reviews.toml" > "$R2WORK/norm.txt"
 echo "  --- normalized ledger ---"; sed 's/^/    /' "$R2WORK/norm.txt"
 have "$R2WORK/norm.txt" 'REVIEW.*foo.*1.0.0.*ALL.*dave'    && ok "whole-version sign-off -> ALL" || bad "ALL entry missing"
 have "$R2WORK/norm.txt" 'REVIEW.*bar.*2.0.0.*ACCEPT.*hyper' && ok "per-capability accept -> ACCEPT" || bad "ACCEPT entry missing"
@@ -509,7 +523,7 @@ echo
 echo "### TEST X — cargo-vet audits.toml imported as ledger sign-offs (issue #5)"
 export RSA_FIXTURES="$FIX"
 XWORK="$WORK/x"; mkdir -p "$XWORK"
-python3 "$SCRIPTS/read_vet.py" "$FIX/vet/audits.toml" > "$XWORK/norm.txt" 2>"$XWORK/x.log"
+"$RSA_BIN" read-vet "$FIX/vet/audits.toml" > "$XWORK/norm.txt" 2>"$XWORK/x.log"
 echo "  --- normalized cargo-vet ---"; sed 's/^/    /' "$XWORK/norm.txt"
 have "$XWORK/norm.txt" 'REVIEW.*netcap.*0.2.0.*ALL'    && ok "vet version audit -> sign-off (netcap 0.2.0)"        || bad "version audit not imported"
 have "$XWORK/norm.txt" 'REVIEW.*somecrate.*1.0.1.*ALL' && ok "vet delta audit -> sign-off of the target (1.0.1)"   || bad "delta audit target not imported"
@@ -771,10 +785,10 @@ PY
 # unit: the distance itself, and that a separator-only variant is NOT a squat
 # (crates.io normalizes - and _, so serde-json and serde_json cannot coexist)
 printf 'pm2like\ncarrier\nprobe_lib\n' > "$AGWORK/names.txt"
-SQ="$(python3 "$SCRIPTS/typosquat.py" pm2lke "$AGWORK/names.txt" 1)"
-[ "$SQ" = "$(printf '1\tpm2like')" ] && ok "typosquat.py: pm2lke is distance 1 from pm2like" || bad "wrong distance: '$SQ'"
+SQ="$("$RSA_BIN" typosquat pm2lke "$AGWORK/names.txt" 1)"
+[ "$SQ" = "$(printf '1\tpm2like')" ] && ok "typosquat: pm2lke is distance 1 from pm2like" || bad "wrong distance: '$SQ'"
 printf 'serde-json\n' > "$AGWORK/sep.txt"
-python3 "$SCRIPTS/typosquat.py" serde_json "$AGWORK/sep.txt" 1 >/dev/null 2>&1 \
+"$RSA_BIN" typosquat serde_json "$AGWORK/sep.txt" 1 >/dev/null 2>&1 \
   && bad "separator-only variant treated as a squat (crates.io normalizes - and _)" \
   || ok "separator-only variant is not a squat (crates.io cannot host both)"
 # full pipeline: young near-miss -> high, and it flips the recommendation
@@ -830,9 +844,9 @@ grep -q 'critical' "$WORK/e/source_findings.tsv" 2>/dev/null \
   || bad "real shell-out no longer critical - the rule was loosened too far"
 # and the scanner must emit LF only: a CR would ride into every fact value
 SRC_ALARM='command::new' SRC_FETCH='curl' SRC_EXEC='command::new' \
-  python3 "$SCRIPTS/code_scan.py" "$FIX/pm2like-1.0.0/build.rs" | od -c | grep -q '\\r' \
-  && bad "code_scan.py emitted CR (fact values would carry a stray \\r)" \
-  || ok "code_scan.py emits LF only on this platform"
+  "$RSA_BIN" code-scan "$FIX/pm2like-1.0.0/build.rs" | od -c | grep -q '\\r' \
+  && bad "code-scan emitted CR (fact values would carry a stray \\r)" \
+  || ok "code-scan emits LF only on this platform"
 echo
 
 # ===========================================================================

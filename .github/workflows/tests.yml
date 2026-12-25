@@ -39,6 +39,13 @@ jobs:
       - name: Install rustfilt (demangler)
         run: command -v rustfilt >/dev/null 2>&1 || cargo install rustfilt --quiet
 
+      - name: Rust lint and unit tests
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+
       - name: Run acceptance suite
         env:
           WORK: ${{ runner.temp }}/rsa-local

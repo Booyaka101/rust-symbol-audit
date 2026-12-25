@@ -294,8 +294,8 @@ exit 9
             with self.subTest(package=package):
                 log.write_text(json.dumps(dict(reason='compiler-artifact', package_id=package,
                                                target={'name': 'demo'}, filenames=['wrong.rlib'])) + '\n')
-                result = subprocess.run([sys.executable,
-                                         str(ROOT / 'scripts/pick_rlib.py'), str(log), 'demo', '1.0.0'],
+                exe = ROOT / 'target/release' / ('rust-symbol-audit.exe' if os.name == 'nt' else 'rust-symbol-audit')
+                result = subprocess.run([str(exe), 'pick-rlib', str(log), 'demo', '1.0.0'],
                                         capture_output=True)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, b'')
@@ -305,8 +305,9 @@ exit 9
         log.write_text(json.dumps(dict(reason='compiler-artifact',
                                        package_id='registry+https://example.test#demo@1.0.0',
                                        target={'name': 'renamed_lib'}, filenames=['correct.rlib'])) + '\n')
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/pick_rlib.py'),
-                                 str(log), 'demo', '1.0.0'], capture_output=True, check=True)
+        exe = ROOT / 'target/release' / ('rust-symbol-audit.exe' if os.name == 'nt' else 'rust-symbol-audit')
+        result = subprocess.run([str(exe), 'pick-rlib', str(log), 'demo', '1.0.0'],
+                                capture_output=True, check=True)
         self.assertEqual(result.stdout.strip(), b'correct.rlib')
 
     def test_manifest_metadata_does_not_declare_compile_time_capabilities(self):

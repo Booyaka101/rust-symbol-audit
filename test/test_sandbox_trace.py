@@ -10,10 +10,34 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 BASH = str(Path(os.environ.get("ProgramFiles", "")) / "Git/bin/bash.exe") if os.name == "nt" else shutil.which("bash")
+RSA_BIN = ROOT / "target" / "release" / ("rust-symbol-audit.exe" if os.name == "nt" else "rust-symbol-audit")
 
-sys.path.insert(0, str(SCRIPTS))
-import parse_sandbox_trace  # noqa: E402
-import build_sarif  # noqa: E402
+
+def run_parse_trace(trace):
+    with tempfile.TemporaryDirectory() as td:
+        tp = Path(td) / "trace.json"
+        tsv = Path(td) / "findings.tsv"
+        sp = Path(td) / "summary.json"
+        tp.write_text(json.dumps(trace), encoding="utf-8")
+        res = subprocess.run([str(RSA_BIN), "parse-sandbox-trace", str(tp), str(tsv), str(sp)], capture_output=True, text=True)
+        if res.returncode != 0:
+            raise ValueError(res.stderr.strip())
+        findings = [tuple(line.split("\t", 2)) for line in tsv.read_text(encoding="utf-8").splitlines() if line]
+        summary = json.loads(sp.read_text(encoding="utf-8"))
+        return findings, summary
+
+
+def run_build_sarif(report, lock_text=""):
+    with tempfile.TemporaryDirectory() as td:
+        rp = Path(td) / "report.json"
+        rp.write_text(json.dumps(report), encoding="utf-8")
+        args = [str(RSA_BIN), "build-sarif", str(rp)]
+        if lock_text:
+            lp = Path(td) / "Cargo.lock"
+            lp.write_text(lock_text, encoding="utf-8")
+            args.append(str(lp))
+        res = subprocess.run(args, capture_output=True, text=True, check=True)
+        return json.loads(res.stdout)
 
 
 def sample_trace(**overrides):
@@ -50,15 +74,15 @@ def sample_trace(**overrides):
 class SandboxTraceUnitTests(unittest.TestCase):
     def test_validate_trace_enforces_schema_and_enforcement_flag(self):
         ok = sample_trace()
-        self.assertIs(parse_sandbox_trace.validate_trace(ok), ok)
+        run_parse_trace(ok)
 
         with self.assertRaises(ValueError):
-            parse_sandbox_trace.validate_trace(sample_trace(schema=99))
+            run_parse_trace(sample_trace(schema=99))
         with self.assertRaises(ValueError):
             bad_sb = dict(ok["sandbox"], enforced=False)
-            parse_sandbox_trace.validate_trace(sample_trace(sandbox=bad_sb))
+            run_parse_trace(sample_trace(sandbox=bad_sb))
         with self.assertRaises(ValueError):
-            parse_sandbox_trace.validate_trace(sample_trace(net="not-a-list"))
+            run_parse_trace(sample_trace(net="not-a-list"))
 
     def test_benign_rust_toolchain_execs_produce_zero_findings(self):
         trace = sample_trace(
@@ -75,7 +99,7 @@ class SandboxTraceUnitTests(unittest.TestCase):
                 {"path": "/home/runner/.cargo/.package-cache-mutate", "syscall": "openat", "outside_workdir": True, "blocked": True},
             ],
         )
-        findings, summary = parse_sandbox_trace.analyze_trace(trace)
+        findings, summary = run_parse_trace(trace)
         self.assertEqual(findings, [])
         self.assertEqual(summary["counts"]["exec_unexpected"], 0)
         self.assertEqual(summary["counts"]["net"], 0)
@@ -104,7 +128,7 @@ class SandboxTraceUnitTests(unittest.TestCase):
                 {"kind": "fs_write", "syscall": "openat", "target": "/etc/cron.d/evil", "reason": "landlock"},
             ],
         )
-        findings, summary = parse_sandbox_trace.analyze_trace(trace)
+        findings, summary = run_parse_trace(trace)
         kinds = {kind: tier for tier, kind, _ in findings}
         self.assertEqual(kinds["sandbox-net"], "critical")
         self.assertEqual(kinds["sandbox-cred-read"], "critical")
@@ -121,7 +145,7 @@ class SandboxTraceUnitTests(unittest.TestCase):
                 "sandbox_findings": [{"tier": t, "kind": k, "detail": d} for t, k, d in findings],
             }]
         }
-        sarif = build_sarif.convert_report(report, {("sbprobe", "0.2.0"): (10, 12)}, "Cargo.lock")
+        sarif = run_build_sarif(report)
         rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
         self.assertIn("RSA/sandbox-net", rule_ids)
         self.assertIn("RSA/sandbox-cred-read", rule_ids)

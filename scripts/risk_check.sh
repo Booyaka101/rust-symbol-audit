@@ -53,25 +53,7 @@ if [ -f "$IN" ]; then
   done < "$IN"
 fi
 
-# Serialize to JSON safely (symbols contain <, >, &, spaces — never trust manual
-# quoting). python3 is present on ubuntu-latest and on this dev box.
-OVERALL="$overall" python3 - "$TSV" > "$JSON" <<'PY'
-import json, os, sys
-tsv = sys.argv[1]
-matches = []
-try:
-    with open(tsv, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            tier, _, sym = line.partition("\t")
-            matches.append({"tier": tier, "symbol": sym})
-except FileNotFoundError:
-    pass
-print(json.dumps({"tier": os.environ.get("OVERALL", "none"), "matches": matches},
-                 ensure_ascii=False))
-PY
+"$(rsa_bin)" tsv-to-json matches "$overall" "$TSV" > "$JSON"
 
 log "risk: overall=$overall matches=$(wc -l < "$TSV" | tr -d ' ')"
 cat "$JSON"

@@ -4,6 +4,33 @@ All notable changes to **rust-symbol-audit** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.9.0] - 2026-12-26
+
+Replaces the 13 Python helper scripts and 7 inline Python heredocs inside
+`scripts/*.sh` with a single compiled Rust CLI (`rust-symbol-audit`) while
+keeping `scripts/sandbox_trace.py` unchanged for Linux kernel sandbox safety.
+
+### Changed
+
+- **Compiled Rust core CLI (`Cargo.toml`, `src/`, `tests/cli_tests.rs`).**
+  Implements `code-scan`, `build-sarif`, `build-report`, `parse-sandbox-trace`,
+  `read-config`, `read-reviews`, `read-vet`, `manifest-facts`, `review-append`,
+  `provenance-check`, `advisory-check`, `depmeta-check`, `tsv-to-json`,
+  `pick-rlib`, `typosquat`, and `find-comment` in Rust (`serde`, `serde_json`,
+  `toml`, `regex`, `sha2`, `chrono`), compiling to a 2.60 MB LTO+stripped
+  binary on Windows.
+- **Orchestration & CI (`action.yml`, `.github/workflows/tests.yml`, `scripts/*.sh`).**
+  Builds `rust-symbol-audit --release --locked` once per run and replaces all
+  helper/heredoc Python invocations across the audit lanes. Runs `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `cargo test --locked` in CI.
+  `scripts/sandbox_trace.py` stays in Python on Linux (`Landlock + seccomp-bpf +
+  unprivileged netns`).
+- **Measured verification.** 20x `code-scan` on `dlmacro-1.0.0/build.rs` dropped
+  from 1.450s (72.5 ms/call) in Python to 0.433s (21.6 ms/call) in Rust (3.4x
+  faster on Windows). Full Linux CI acceptance suite passed `161 passed, 0 failed`
+  including real Linux kernel sandbox integration tests, ShellCheck, and CodeQL.
+  All `action.yml` inputs and outputs remain backwards compatible for `@v3` users.
+
 ## [3.8.0] - 2026-12-20
 
 Replaces unsandboxed Linux probe builds with a kernel-enforced build sandbox
