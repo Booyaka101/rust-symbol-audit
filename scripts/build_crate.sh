@@ -4,11 +4,11 @@
 # Build a single crate version in isolation (as a dependency of a throwaway
 # probe library) and print the path to that dependency's compiled .rlib.
 #
-# On Linux, compilation runs inside the shared Linux kernel sandbox
-# (scripts/sandbox_trace.py: Landlock + seccomp-bpf + unprivileged CLONE_NEWNET
-# + canary credentials) after a separate `cargo fetch` phase that only downloads
-# tarballs without executing build.rs or proc-macro code. The unified schema v1
-# JSON capability trace is written to <out_dir>/sandbox_trace.json.
+# On Linux, compilation runs inside the built-in Linux kernel sandbox
+# (`rust-symbol-audit sandbox-trace`: Landlock + seccomp-bpf + unprivileged
+# CLONE_NEWNET + canary credentials) after a separate `cargo fetch` phase that
+# only downloads tarballs without executing build.rs or proc-macro code. The
+# unified schema v1 JSON capability trace is written to <out_dir>/sandbox_trace.json.
 #
 # Usage: build_crate.sh [--sandbox | --allow-unsandboxed] [--trace-out <path>] <version> <crate_name> <out_dir>
 #   Prints the .rlib path on stdout. Exits non-zero (and prints nothing on
@@ -81,22 +81,23 @@ case "$SANDBOX_MODE" in
     ;;
 esac
 
+RSA_BIN="$(rsa_bin)"
 OS_NAME="$(uname -s 2>/dev/null || echo unknown)"
 USE_SANDBOX=0
 if [ "$SANDBOX_MODE" = "require" ]; then
-  if python3 "$HERE/sandbox_trace.py" --probe >/dev/null 2>&1; then
+  if "$RSA_BIN" sandbox-trace --probe >/dev/null 2>&1; then
     USE_SANDBOX=1
   else
-    PROBE_MSG="$(python3 "$HERE/sandbox_trace.py" --probe 2>&1 || true)"
+    PROBE_MSG="$("$RSA_BIN" sandbox-trace --probe 2>&1 || true)"
     log "build_crate: --sandbox / RSA_SANDBOX=require failed closed on $OS_NAME: $PROBE_MSG"
     exit 5
   fi
 elif [ "$SANDBOX_MODE" = "auto" ]; then
   if [ "$OS_NAME" = "Linux" ]; then
-    if python3 "$HERE/sandbox_trace.py" --probe >/dev/null 2>&1; then
+    if "$RSA_BIN" sandbox-trace --probe >/dev/null 2>&1; then
       USE_SANDBOX=1
     else
-      PROBE_MSG="$(python3 "$HERE/sandbox_trace.py" --probe 2>&1 || true)"
+      PROBE_MSG="$("$RSA_BIN" sandbox-trace --probe 2>&1 || true)"
       log "build_crate: Linux kernel sandbox unavailable; refusing to build unsandboxed (pass --allow-unsandboxed or set RSA_SANDBOX=off to opt out): $PROBE_MSG"
       exit 5
     fi
@@ -206,7 +207,7 @@ if [ "$USE_SANDBOX" -eq 1 ]; then
     done
   fi
 
-  if ! python3 "$HERE/sandbox_trace.py" "${SB_ARGS[@]}" \
+  if ! "$RSA_BIN" sandbox-trace "${SB_ARGS[@]}" \
         -- cargo build --offline --release --quiet --message-format=json-render-diagnostics; then
     log "build_crate: '$CRATE@$VERSION' failed to build inside kernel sandbox:"
     sed 's/^/    /' "$OUTDIR/build.err" >&2 || true
@@ -224,7 +225,6 @@ fi
 
 # Which of the rlibs in the shared deps dir is this version's is cargo's to say,
 # not something a filename or an mtime can settle.
-RSA_BIN="$(rsa_bin)"
 RLIB="$("$RSA_BIN" pick-rlib build.json "$CRATE" "$VERSION" 2>/dev/null || true)"
 
 if [ -z "$RLIB" ]; then

@@ -10,7 +10,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 BASH = str(Path(os.environ.get("ProgramFiles", "")) / "Git/bin/bash.exe") if os.name == "nt" else shutil.which("bash")
-RSA_BIN = ROOT / "target" / "release" / ("rust-symbol-audit.exe" if os.name == "nt" else "rust-symbol-audit")
+RSA_BIN = (
+    Path(os.environ["RSA_BIN"])
+    if os.environ.get("RSA_BIN")
+    else ROOT / "target" / "release" / ("rust-symbol-audit.exe" if os.name == "nt" else "rust-symbol-audit")
+)
 
 
 def run_parse_trace(trace):
@@ -177,7 +181,7 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
 
     def test_probe_succeeds_on_linux(self):
         res = subprocess.run(
-            [sys.executable, str(SCRIPTS / "sandbox_trace.py"), "--probe"],
+            [str(RSA_BIN), "sandbox-trace", "--probe"],
             capture_output=True,
             text=True,
             check=True,
@@ -241,6 +245,11 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
             f"expected uname child exec in {trace['exec']}",
         )
 
+        # Ensure /dev/fd noise descriptors never produce false fs-escape findings.
+        self.assertFalse(
+            any(w["path"].startswith("/dev/fd/") for w in trace["fs_write"]),
+            f"unexpected /dev/fd/ entry in {trace['fs_write']}",
+        )
         # Verify end-to-end run_audit.sh surfaces these sandbox findings in report + comment + SARIF
         lockdiff = self.work / "lockdiff.tsv"
         lockdiff.write_text("sbprobe\t0.1.0\t0.2.0\n", encoding="utf-8")

@@ -292,6 +292,7 @@ name = "rust-symbol-audit"
 version = "3.9.0"
 dependencies = [
  "chrono",
+ "libc",
  "regex",
  "serde",
  "serde_json",
