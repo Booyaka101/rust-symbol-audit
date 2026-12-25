@@ -2,6 +2,9 @@ mod artifacts;
 mod code_scan;
 mod registry;
 mod report;
+mod sandbox_trace;
+#[cfg(target_os = "linux")]
+mod sandbox_trace_linux;
 mod sandbox_trace_parse;
 mod sarif;
 mod toml_inputs;
@@ -33,6 +36,7 @@ fn dispatch() -> Result<Option<String>, (u8, String)> {
                 .map(Some)
                 .map_err(|e| (1, e))
         }
+        "sandbox-trace" => sandbox_trace::run(rest).map(|()| None),
         "parse-sandbox-trace" => {
             if rest.len() < 2 {
                 return Err((

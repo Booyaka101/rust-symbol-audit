@@ -25,7 +25,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
-      <img alt="RELEASE v3.9.0" src=".github/assets/btn-3-dark.svg" height="34" />
+      <img alt="RELEASE v3.10.0" src=".github/assets/btn-3-dark.svg" height="34" />
     </picture>
   </a>
 </p>
@@ -112,7 +112,7 @@ jobs:
 
 To auto-merge boring Dependabot bumps and hold risky ones, see [`examples/auto-merge.yml`](examples/auto-merge.yml) (gates GitHub auto-merge on the `recommendation` output).
 
-The action compiles a small Rust helper binary (`rust-symbol-audit`) once per run for manifest parsing, code scanning, TOML/vet/review parsing, registry validation, reporting, and SARIF 2.1.0. On Linux (`ubuntu-latest`), probe builds are automatically sandboxed with Landlock + seccomp-bpf + unprivileged `CLONE_NEWNET` + canary credentials via `scripts/sandbox_trace.py` (`sandbox: auto`, requiring Python 3).
+The action compiles a small Rust helper binary (`rust-symbol-audit`) once per run for manifest parsing, code scanning, TOML/vet/review parsing, registry validation, kernel-enforced build sandboxing, reporting, and SARIF 2.1.0. On Linux (`ubuntu-latest`), probe builds are automatically sandboxed with Landlock + seccomp-bpf + unprivileged `CLONE_NEWNET` + canary credentials via `rust-symbol-audit sandbox-trace` (`sandbox: auto`), with no Python runtime dependency in the action itself.
 
 To run the offline verification suite locally (requires `rustup`/`cargo`, `rustfilt` via `cargo install rustfilt`, and GNU `nm` or `rustup component add llvm-tools` -> `llvm-nm`, auto-detected on Windows) in Git Bash:
 
@@ -241,7 +241,7 @@ The JSON report includes `complete` and `incomplete_reasons`. Evidence is upload
 <details>
 <summary><strong>Runner Safety &amp; Kernel Build Sandbox</strong></summary>
 
-Symbol analysis builds dependencies, which executes their `build.rs` scripts and proc-macros. On Linux (`ubuntu-latest`), `scripts/build_crate.sh` splits resolution (`cargo fetch` outside the sandbox, without compiling or running untrusted code) from compilation (`cargo build --offline` inside `scripts/sandbox_trace.py`):
+Symbol analysis builds dependencies, which executes their `build.rs` scripts and proc-macros. On Linux (`ubuntu-latest`), `scripts/build_crate.sh` splits resolution (`cargo fetch` outside the sandbox, without compiling or running untrusted code) from compilation (`cargo build --offline` inside `rust-symbol-audit sandbox-trace`):
 
 - **Landlock LSM** (ABI v1..v6+): confines filesystem writes to the probe workdir and shared target dir, mounts `$CARGO_HOME`, `$RUSTUP_HOME`, and system paths read-only, denies TCP bind/connect at ABI >= 4, and scopes IPC at ABI >= 6.
 - **seccomp-bpf** (`PR_SET_NO_NEW_PRIVS` + `SECCOMP_MODE_FILTER`): verifies syscall architecture, blocks `io_uring_setup`/`ptrace`/raw sockets, denies IPv4/IPv6 `connect`/`bind`/`sendto`/`sendmsg` with `EACCES`, and traces `execve`, network, and write-intent syscalls.
