@@ -223,8 +223,9 @@ else
 fi
 
 # Which of the rlibs in the shared deps dir is this version's is cargo's to say,
-# not something a filename or an mtime can settle. See pick_rlib.py.
-RLIB="$(python3 "$HERE/pick_rlib.py" build.json "$CRATE" "$VERSION" 2>/dev/null || true)"
+# not something a filename or an mtime can settle.
+RSA_BIN="$(rsa_bin)"
+RLIB="$("$RSA_BIN" pick-rlib build.json "$CRATE" "$VERSION" 2>/dev/null || true)"
 
 if [ -z "$RLIB" ]; then
   log "build_crate: no .rlib produced for '$CRATE@$VERSION' (proc-macro / bin-only crate?)"

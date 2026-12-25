@@ -115,25 +115,7 @@ fi
 
 # --- overall tier + JSON ---------------------------------------------------
 overall="$(max_tier "$TSV")"
-
-OVERALL="$overall" python3 - "$TSV" > "$JSON" <<'PY'
-import json, os, sys
-tsv = sys.argv[1]
-findings = []
-try:
-    with open(tsv, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            tier, _, rest = line.partition("\t")
-            kind, _, detail = rest.partition("\t")
-            findings.append({"tier": tier, "kind": kind, "detail": detail})
-except FileNotFoundError:
-    pass
-print(json.dumps({"tier": os.environ.get("OVERALL", "none"), "findings": findings},
-                 ensure_ascii=False))
-PY
+"$(rsa_bin)" tsv-to-json findings "$overall" "$TSV" > "$JSON"
 
 log "inspect_source: $CRATE ${OLDV:-<new>} -> $NEWV source tier=$overall findings=$(count_lines "$TSV")"
 cat "$JSON"

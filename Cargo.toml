@@ -1,0 +1,20 @@
+[package]
+name = "rust-symbol-audit"
+version = "3.8.0"
+edition = "2021"
+license = "MIT"
+authors = ["Christo Bosch <cbosch101@gmail.com>"]
+description = "Core Rust CLI for rust-symbol-audit: code scanning, TOML config/review/vet parsing, registry checks, SARIF 2.1.0, and report generation."
+repository = "https://github.com/Booyaka101/rust-symbol-audit"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

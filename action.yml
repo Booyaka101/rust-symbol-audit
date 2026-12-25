@@ -126,6 +126,16 @@ runs:
         fi
         rustfilt --version || true
 
+    - name: Build rust-symbol-audit helper
+      id: tool
+      shell: bash
+      run: |
+        CARGO_TARGET_DIR="$RUNNER_TEMP/rsa-tool-target" \
+          cargo build --release --locked --quiet --manifest-path "${{ github.action_path }}/Cargo.toml"
+        bin="$RUNNER_TEMP/rsa-tool-target/release/rust-symbol-audit"
+        [ -f "${bin}.exe" ] && bin="${bin}.exe"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
     - name: Parse Cargo.lock diff
       id: parse
       shell: bash
@@ -163,6 +173,7 @@ runs:
         GITHUB_REPOSITORY: ${{ github.repository }}
         LOCKDIFF_TSV: ${{ runner.temp }}/rsa/lockdiff.tsv
         WORK: ${{ runner.temp }}/rsa
+        RSA_BIN: ${{ steps.tool.outputs.bin }}
       run: |
         "${{ github.action_path }}/scripts/run_audit.sh"
 

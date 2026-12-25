@@ -100,7 +100,7 @@ if [ -n "$REPO" ]; then
   # Slurp pages before selecting one ID. Per-page jq would yield multiple IDs,
   # and matching the marker alone could target someone else's copied report.
   existing_id="$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
-      --slurp 2>/dev/null | python3 "$HERE/find_comment.py" "$author" "$RSA_MARKER" 2>/dev/null || true)"
+      --slurp 2>/dev/null | "$(rsa_bin)" find-comment "$author" "$RSA_MARKER" 2>/dev/null || true)"
   [ "$existing_id" = "null" ] && existing_id=""
 fi
 

@@ -10,9 +10,37 @@
 NM="${NM:-nm}"
 RUSTFILT="${RUSTFILT:-rustfilt}"
 
-# Directory this library lives in, so helpers can find sibling scripts
-# (code_scan.py, typosquat.py) regardless of which script sourced lib.sh.
+# Directory this library lives in, so helpers can locate sibling scripts and the
+# compiled rust-symbol-audit binary regardless of which script sourced lib.sh.
 RSA_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# rsa_bin -> path to the compiled rust-symbol-audit binary, building it once if missing.
+rsa_bin() {
+  if [ -n "${RSA_BIN:-}" ] && [ -x "${RSA_BIN}" ]; then
+    printf '%s\n' "$RSA_BIN"
+    return 0
+  fi
+  local root cand
+  root="$(cd "$RSA_LIB_DIR/.." && pwd)"
+  for cand in \
+    "$root/target/release/rust-symbol-audit" \
+    "$root/target/release/rust-symbol-audit.exe" \
+    "$(command -v rust-symbol-audit 2>/dev/null || true)"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  log "building rust-symbol-audit helper (first run)"
+  cargo build --release --locked --quiet --manifest-path "$root/Cargo.toml" >&2
+  for cand in "$root/target/release/rust-symbol-audit" "$root/target/release/rust-symbol-audit.exe"; do
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
 
 log() { printf '[rust-symbol-audit] %s\n' "$*" >&2; }
 
@@ -154,9 +182,10 @@ SRC_EXEC='process::command|command::new|::exec|::spawn|/bin/sh|/bin/bash|powersh
 # Emits nothing for a missing dir. Both the audited-crate diff and the
 # new-dependency classifier read these same facts.
 inspect_crate_dir() {
-  local d="$1" bs manifest scan pm pm_scan
+  local d="$1" bs manifest scan pm pm_scan bin
   [ -n "$d" ] && [ -d "$d" ] || return 0
-  manifest="$(python3 "$RSA_LIB_DIR/manifest_facts.py" "$d")" || return 1
+  bin="$(rsa_bin)" || return 1
+  manifest="$("$bin" manifest-facts "$d")" || return 1
   printf '%s\n' "$manifest"
   bs="$(printf '%s\n' "$manifest" | awk -F'\t' '$1=="build_script"{print $2; exit}')"
   if [ -n "$bs" ]; then
@@ -165,9 +194,9 @@ inspect_crate_dir() {
       # stripped. Measured: 23 of 224 real build scripts matched SRC_ALARM only
       # through a URL in a comment (every icu_*_data crate, portable-atomic,
       # radium), which used to escalate an added build script to critical for no
-      # reason. See code_scan.py.
+      # reason. See src/code_scan.rs.
       if scan="$(SRC_ALARM="$SRC_ALARM" SRC_FETCH="$SRC_FETCH" SRC_EXEC="$SRC_EXEC" \
-        python3 "$RSA_LIB_DIR/code_scan.py" "$bs" 2>/dev/null)"; then
+        "$bin" code-scan "$bs" 2>/dev/null)"; then
         printf 'readable\t1\n%s\n' "$scan"
       else
         printf 'readable\t0\n'
@@ -180,7 +209,7 @@ inspect_crate_dir() {
   pm="$(printf '%s\n' "$manifest" | awk -F'\t' '$1=="proc_macro"{print $2; exit}')"
   if [ "$pm" = "1" ]; then
     if pm_scan="$(SRC_ALARM="$SRC_ALARM" SRC_FETCH="$SRC_FETCH" SRC_EXEC="$SRC_EXEC" \
-      python3 "$RSA_LIB_DIR/code_scan.py" --dir "$d" 2>/dev/null)"; then
+      "$bin" code-scan --dir "$d" 2>/dev/null)"; then
       printf '%s\n' "$pm_scan" | sed 's/^/pm_/'
     else
       printf 'pm_alarm\t0\npm_fetch_exec\t0\n'
