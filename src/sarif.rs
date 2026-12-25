@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const INFO_URI: &str = "https://github.com/Booyaka101/rust-symbol-audit";
-pub const TOOL_VERSION: &str = "3.8.0";
+pub const TOOL_VERSION: &str = "3.9.0";
 
 const RULE_SPECS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ("RSA/advisory", "KnownSecurityAdvisory", "Crate version has a known RustSec / OSV security advisory.", "The audited crate version matches a published vulnerability in the RustSec / OSV database.", "error", "9.0"),

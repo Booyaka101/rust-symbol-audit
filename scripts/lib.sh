@@ -163,7 +163,7 @@ SRC_ALARM='process::command|command::new|::exec|tcpstream|udpsocket|std::net|req
 # (serde, proc-macro2, quote, thiserror, libc, anyhow, zerocopy...) because they
 # carry blog/issue/license URLs in comments and error strings. Requiring a real
 # client (reqwest/ureq/curl/wget/raw sockets) and stripping comments first (see
-# code_scan.py) takes that to 0 while still catching the curl-based payload.
+# src/code_scan.rs) takes that to 0 while still catching the curl-based payload.
 SRC_FETCH='reqwest|ureq|isahc|attohttpc|minreq|\bhyper\b|\bcurl\b|\bwget\b|tcpstream|udpsocket|std::net'
 SRC_EXEC='process::command|command::new|::exec|::spawn|/bin/sh|/bin/bash|powershell|cmd\.exe'
 

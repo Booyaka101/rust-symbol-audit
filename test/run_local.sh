@@ -390,7 +390,7 @@ have "$QWORK/run/comment_body.md" 'build-time code executed' && ok "comment show
 echo
 
 # ===========================================================================
-echo "### TEST R — read_reviews.py: ALL vs ACCEPT normalization"
+echo "### TEST R — read-reviews: ALL vs ACCEPT normalization"
 R2WORK="$WORK/r2"; mkdir -p "$R2WORK"
 cat > "$R2WORK/reviews.toml" <<'TOML'
 [[review]]

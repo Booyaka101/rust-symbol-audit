@@ -25,7 +25,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
-      <img alt="RELEASE v3.8.0" src=".github/assets/btn-3-dark.svg" height="34" />
+      <img alt="RELEASE v3.9.0" src=".github/assets/btn-3-dark.svg" height="34" />
     </picture>
   </a>
 </p>
@@ -112,12 +112,12 @@ jobs:
 
 To auto-merge boring Dependabot bumps and hold risky ones, see [`examples/auto-merge.yml`](examples/auto-merge.yml) (gates GitHub auto-merge on the `recommendation` output).
 
-The action requires Python 3.11 or later for Cargo manifest parsing (`ubuntu-latest` includes it). On Linux (`ubuntu-latest`), probe builds are automatically sandboxed with Landlock + seccomp-bpf + unprivileged `CLONE_NEWNET` + canary credentials (`sandbox: auto`).
+The action compiles a small Rust helper binary (`rust-symbol-audit`) once per run for manifest parsing, code scanning, TOML/vet/review parsing, registry validation, reporting, and SARIF 2.1.0. On Linux (`ubuntu-latest`), probe builds are automatically sandboxed with Landlock + seccomp-bpf + unprivileged `CLONE_NEWNET` + canary credentials via `scripts/sandbox_trace.py` (`sandbox: auto`, requiring Python 3).
 
 To run the offline verification suite locally (requires `rustup`/`cargo`, `rustfilt` via `cargo install rustfilt`, and GNU `nm` or `rustup component add llvm-tools` -> `llvm-nm`, auto-detected on Windows) in Git Bash:
 
 ```bash
-bash test/run_local.sh      # -> RESULT: 160 passed, 0 failed / ALL GREEN
+bash test/run_local.sh      # -> RESULT: 161 passed, 0 failed / ALL GREEN
 ```
 
 <picture>
@@ -137,7 +137,7 @@ bash test/run_local.sh      # -> RESULT: 160 passed, 0 failed / ALL GREEN
 ## The five lanes
 
 1. **Symbols**: builds old and new, diffs the **v0-demangled** `.rlib` symbols, and flags newly-referenced sensitive APIs (`std::process::Command`, `TcpStream`, `std::fs`, `env::var`, secret-ish names, `reqwest`/`rustls`, etc.).
-2. **Compile-time surface**: a newly-added or changed **`build.rs`**, a switch to **`proc-macro = true`**, or a new **`links =`** native lib. Code that runs on your build machine at compile time, with the **actual build-script diff** shown inline. Severity (`high` or `critical`) is decided by reading the code with comments stripped (23 of 224 real build scripts were previously escalated just for linking to a rust-lang issue in a comment). For `proc-macro = true` crates, `code_scan.py` also scans `src/**/*.rs` (and any custom `[lib] path`, skipping `tests/`, `benches/`, and `examples/`) with comments stripped and escalates fetch+exec or alarm APIs to `critical` with a bounded 12-line inline excerpt.
+2. **Compile-time surface**: a newly-added or changed **`build.rs`**, a switch to **`proc-macro = true`**, or a new **`links =`** native lib. Code that runs on your build machine at compile time, with the **actual build-script diff** shown inline. Severity (`high` or `critical`) is decided by reading the code with comments stripped (23 of 224 real build scripts were previously escalated just for linking to a rust-lang issue in a comment). For `proc-macro = true` crates, `rust-symbol-audit code-scan` also scans `src/**/*.rs` (and any custom `[lib] path`, skipping `tests/`, `benches/`, and `examples/`) with comments stripped and escalates fetch+exec or alarm APIs to `critical` with a bounded 12-line inline excerpt.
 3. **Dependency tree**: crates the bump newly pulls into your build, inspecting each crate's actual source: a **`build.rs`** or **`proc-macro = true`** crate source (`src/**/*.rs`) that both fetches something remote and executes it, a switch to **`proc-macro = true`**, a **`links =`** native lib, plus the crate's **age and download count** from crates.io. A downloader build script or proc-macro in a young or barely-downloaded crate is `critical` with the excerpt inline; the same pattern in an established crate tiers `medium` (`proc-macro-fetch-exec` / `new-dep-build-script`); a build script with neither tell (`proc-macro2`, `libc`, `serde`) is a plain note. Also flags a **typosquat** (brand-new, barely-downloaded crate within `typosquat-distance` edits of one already in your tree) and a new dependency that declares **no source repository** on crates.io while young or barely downloaded. Runs for newly-added crates as well, using the pre-PR lockfile.
 4. **Provenance** *(network)*: via the crates.io API: a version published by a **different account**, a **crates.io OIDC Trusted Publishing downgrade** (`trustpub-downgrade`, OIDC dropping back to a manual API token) or **Trusted Publishing source change** (`trustpub-repo-changed`), **no source repository**, a **yanked** version, a version **crates.io no longer lists** (`version-not-on-registry`), or a version **published within the last 24 hours** (`min-publish-age-hours`, `fresh-version`). The 2026-08-20 malicious versions of `arrayref`/`internment`/`append-only-vec` were caught and removed within 86 to 107 minutes. None of these provenance findings can be suppressed by a review-ledger sign-off.
 5. **Advisories** *(network)*: via OSV.dev (RustSec): known vulnerabilities against the exact new version.
@@ -318,7 +318,7 @@ What this adds: rust-symbol-audit is a review gate that reads the lockfile diff 
 Run the offline suite in Git Bash:
 
 ```bash
-bash test/run_local.sh      # -> RESULT: 160 passed, 0 failed / ALL GREEN
+bash test/run_local.sh      # -> RESULT: 161 passed, 0 failed / ALL GREEN
 ```
 
 Exercises all five lanes, the ledger ratchet, config suppression, gating, the Dependabot recommendation, and the evidence report offline, using fixtures and mock crates.io / OSV responses (plus one real crates.io bump). See [`TESTING.md`](TESTING.md) for the live-PR checklist.
