@@ -1,10 +1,10 @@
 [package]
 name = "rust-symbol-audit"
-version = "3.9.0"
+version = "3.10.0"
 edition = "2021"
 license = "MIT"
 authors = ["Christo Bosch <cbosch101@gmail.com>"]
-description = "Core Rust CLI for rust-symbol-audit: code scanning, TOML config/review/vet parsing, registry checks, SARIF 2.1.0, and report generation."
+description = "Core Rust CLI for rust-symbol-audit: code scanning, TOML config/review/vet parsing, registry checks, kernel-enforced build sandboxing, SARIF 2.1.0, and report generation."
 repository = "https://github.com/Booyaka101/rust-symbol-audit"
 
 [dependencies]

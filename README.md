@@ -25,7 +25,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
-      <img alt="RELEASE v3.9.0" src=".github/assets/btn-3-dark.svg" height="34" />
+      <img alt="RELEASE v3.10.0" src=".github/assets/btn-3-dark.svg" height="34" />
     </picture>
   </a>
 </p>

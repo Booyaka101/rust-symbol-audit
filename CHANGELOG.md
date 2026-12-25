@@ -4,6 +4,34 @@ All notable changes to **rust-symbol-audit** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.0] - 2026-12-26
+
+Ports `scripts/sandbox_trace.py` into the compiled `rust-symbol-audit` binary
+as the `sandbox-trace` subcommand, removing the last Python runtime dependency
+from the GitHub Action.
+
+### Changed
+
+- **Built-in Linux kernel sandbox (`src/sandbox_trace.rs`, `src/sandbox_trace_linux.rs`).**
+  Implements `sandbox-trace` with the same CLI flags and schema v1 JSON trace
+  contract (`Landlock` ABI 1..6+, `seccomp-bpf`, unprivileged
+  `CLONE_NEWUSER | CLONE_NEWNET`, `inotify` canary files, env scrubbing, leak
+  scanning, timeout `SIGKILL`, and non-Linux fail-closed stubs). Adds `libc = "0.2"`
+  exclusively under `[target.'cfg(target_os = "linux")'.dependencies]`.
+- **Orchestration & cleanup (`scripts/build_crate.sh`, `test/test_sandbox_trace.py`, `README.md`).**
+  Switches `scripts/build_crate.sh` and Linux sandbox integration tests to
+  `rust-symbol-audit sandbox-trace` and deletes `scripts/sandbox_trace.py`.
+  Precomputes `CString` tables and BPF instructions before `fork()`, uses
+  `pipe2(O_CLOEXEC)` with non-blocking setup reads, replaces `select` with `poll`,
+  and adds RAII cleanup via `TraceGuard`. Filters `/dev/fd/` in `is_noise_write`
+  so unresolved pipe descriptors do not produce false `fs-escape` findings.
+- **Measured verification.** Verified parity and real kernel enforcement in WSL2
+  Ubuntu 26.04 (Linux `6.18.33.2-microsoft-standard-WSL2`, Landlock ABI 7) and
+  Ubuntu CI: `cargo test --locked` (4 unit + 5 CLI), 35 unittest cases in
+  48.507s, and full acceptance suite `161 passed, 0 failed`. Stripped LTO
+  Linux release binary is `3,060,080 B`. All `action.yml` inputs and outputs
+  remain backwards compatible for `@v3` consumers.
+
 ## [3.9.0] - 2026-12-26
 
 Replaces the 13 Python helper scripts and 7 inline Python heredocs inside

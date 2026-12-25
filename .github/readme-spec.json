@@ -2,7 +2,7 @@
   "title": "rust-symbol-audit",
   "repo_slug": "rust-symbol-audit",
   "category": "CI / SECURITY",
-  "meta_right": "v3.9.0 · RUST CLI · MIT",
+  "meta_right": "v3.10.0 · RUST CLI · MIT",
   "tagline": "A capability-creep triage gate for Rust dependency PRs with a review ratchet you can block merges on.",
   "schematic": "lint",
   "status": "ok",
@@ -15,7 +15,7 @@
   "buttons": [
     {"label": "QUICK START", "primary": true},
     {"label": "MARKETPLACE"},
-    {"label": "RELEASE v3.9.0"}
+    {"label": "RELEASE v3.10.0"}
   ],
   "pipeline": [
     {
