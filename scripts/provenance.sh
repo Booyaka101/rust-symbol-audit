@@ -14,7 +14,8 @@
 # Queries the crates.io API for the crate's version metadata. NEEDS NETWORK at
 # runtime; degrades gracefully (emits an "unknown" note) if offline. For
 # deterministic offline tests, set RSA_CRATESIO_FIXTURE to a dir containing
-# "<crate>.json" (a saved crates.io /api/v1/crates/<crate> response).
+# "<crate>.json" (a saved crates.io /api/v1/crates/<crate> response) or
+# "<crate>.404" (sentinel simulating HTTP 404 crate not on registry).
 #
 # Usage: provenance.sh <crate> <old_ver> <new_ver> <out_dir>
 #   Writes <out_dir>/provenance_findings.tsv (<tier>\t<kind>\t<detail>)
@@ -26,10 +27,6 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$HERE/lib.sh"
-
-# Finding details are UTF-8; Windows python otherwise decodes/encodes cp1252
-# and dies on them (Linux runners are unaffected).
-export PYTHONUTF8=1
 
 CRATE="${1:?crate required}"
 OLDV="${2:-}"
@@ -45,14 +42,29 @@ rm -f "$OUTDIR/publish_age.txt"
 
 # --- obtain crates.io metadata (mock, else network) ---
 got=0
-if [ -n "${RSA_CRATESIO_FIXTURE:-}" ] && [ -f "${RSA_CRATESIO_FIXTURE}/${CRATE}.json" ]; then
+http_code=""
+if [ -n "${RSA_CRATESIO_FIXTURE:-}" ] && [ -f "${RSA_CRATESIO_FIXTURE}/${CRATE}.404" ]; then
+  http_code="404"
+elif [ -n "${RSA_CRATESIO_FIXTURE:-}" ] && [ -f "${RSA_CRATESIO_FIXTURE}/${CRATE}.json" ]; then
   cp "${RSA_CRATESIO_FIXTURE}/${CRATE}.json" "$RAW" && got=1
 elif [ "${RSA_CHECK_PROVENANCE:-1}" = "1" ] && command -v curl >/dev/null 2>&1; then
-  if curl -fsS -m 20 -A "rust-symbol-audit (github action)" \
-        "https://crates.io/api/v1/crates/${CRATE}" -o "$RAW" 2>/dev/null \
-     && [ -s "$RAW" ]; then
+  http_code="$(curl -sS -m 20 -A "rust-symbol-audit (github action)" \
+    -o "$RAW" -w '%{http_code}' \
+    "https://crates.io/api/v1/crates/${CRATE}" 2>/dev/null || true)"
+  if [ "$http_code" = "200" ] && [ -s "$RAW" ]; then
     got=1
   fi
+fi
+
+if [ "$http_code" = "404" ]; then
+  rm -f "$RAW"
+  log "provenance: $CRATE returned HTTP 404 from crates.io (not on registry)"
+  printf 'high\tcrate-not-on-registry\tcrates.io returned HTTP 404 for crate %s — it is not listed on the public registry (removed or nonexistent)\n' "$CRATE" >> "$TSV"
+  printf 'checked\n' > "$OUTDIR/provenance_status.txt"
+  RSA_BIN="$(rsa_bin)"
+  overall="$(max_tier "$TSV")"
+  "$RSA_BIN" tsv-to-json findings "$overall" "$TSV" > "$JSON"
+  cat "$JSON"; exit 0
 fi
 
 if [ "$got" -ne 1 ]; then

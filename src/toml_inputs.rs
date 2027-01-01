@@ -207,6 +207,23 @@ pub fn read_vet(path: &Path) -> Result<String, String> {
     Ok(out)
 }
 
+pub fn build_script_rel(root: &Path, manifest: &Value) -> Option<String> {
+    let package = manifest.get("package").and_then(Value::as_table);
+    let build_setting = package.and_then(|p| p.get("build"));
+    if matches!(build_setting, Some(Value::Boolean(false))) {
+        return None;
+    }
+    let rel = match build_setting {
+        Some(Value::String(s)) => s.as_str(),
+        _ => "build.rs",
+    };
+    if root.join(rel).is_file() {
+        Some(rel.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn manifest_facts(root: &Path) -> Result<String, String> {
     let text = fs::read_to_string(root.join("Cargo.toml"))
         .map_err(|e| format!("read {}/Cargo.toml: {e}", root.display()))?;
@@ -215,16 +232,11 @@ pub fn manifest_facts(root: &Path) -> Result<String, String> {
     let mut out = String::new();
     let package = manifest.get("package").and_then(Value::as_table);
 
-    let build_setting = package.and_then(|p| p.get("build"));
-    if !matches!(build_setting, Some(Value::Boolean(false))) {
-        let rel = match build_setting {
-            Some(Value::String(s)) => s.as_str(),
-            _ => "build.rs",
-        };
-        let script = root.join(rel);
-        if script.is_file() {
-            out.push_str(&format!("build_script\t{}\n", to_posix_path(&script)));
-        }
+    if let Some(rel) = build_script_rel(root, &manifest) {
+        out.push_str(&format!(
+            "build_script\t{}\n",
+            to_posix_path(&root.join(rel))
+        ));
     }
     let is_pm = manifest
         .get("lib")

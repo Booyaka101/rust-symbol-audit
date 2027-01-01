@@ -102,6 +102,7 @@ dependencies = ["netcap"]
 [[package]]
 name = "netcap"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 LOCK
   git add -A; git commit -qm v1
   BASE="$(git rev-parse HEAD)"
@@ -342,7 +343,7 @@ python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['tier']=='
   && ok "advisories.json written and well-formed (the half-run this test used to miss)" || bad "advisories.json missing/malformed"
 grep -q '�' "$N2WORK/advisory_findings.tsv" 2>/dev/null \
   && bad "advisory detail carries a replacement char (cp1252 mangling is back)" \
-  || ok "advisory detail survives non-ASCII intact (PYTHONUTF8)"
+  || ok "advisory detail survives non-ASCII intact (UTF-8)"
 echo
 
 # ===========================================================================
@@ -496,6 +497,7 @@ version = "0.1.0"
 [[package]]
 name = "netcap"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 LOCK
   git add -A; git commit -qm v1
   git rev-parse HEAD > "$WORK/w/base.txt"
@@ -1234,6 +1236,146 @@ s = json.load(open(sys.argv[1], encoding="utf-8"))
 assert s["version"] == "2.1.0"
 assert s["runs"][0]["results"] == []
 PY
+echo
+
+# ===========================================================================
+echo "### TEST AO — parse_lockdiff filters workspace, git, and alt-registry packages"
+AOWORK="$WORK/ao"; mkdir -p "$AOWORK/repo"
+( cd "$AOWORK/repo"
+  git init -q; git config user.email t@t.io; git config user.name tester
+  cat > Cargo.lock <<'LOCK'
+version = 3
+
+[[package]]
+name = "my-app"
+version = "0.1.0"
+
+[[package]]
+name = "gitdep"
+version = "0.1.0"
+source = "git+https://example.invalid/repo#111"
+
+[[package]]
+name = "corp"
+version = "1.0.0"
+source = "registry+https://corp.invalid/index"
+
+[[package]]
+name = "foo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+LOCK
+  git add -A; git commit -qm base
+  git rev-parse HEAD > "$AOWORK/base.txt"
+  cat > Cargo.lock <<'LOCK'
+version = 3
+
+[[package]]
+name = "my-app"
+version = "0.2.0"
+
+[[package]]
+name = "gitdep"
+version = "0.2.0"
+source = "git+https://example.invalid/repo#222"
+
+[[package]]
+name = "corp"
+version = "1.1.0"
+source = "registry+https://corp.invalid/index"
+
+[[package]]
+name = "foo"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+LOCK
+  git add -A; git commit -qm head
+)
+AOBASE="$(cat "$AOWORK/base.txt")"
+( cd "$AOWORK/repo"
+  GITHUB_OUTPUT="$AOWORK/out.txt" "$SCRIPTS/parse_lockdiff.sh" "$AOBASE" HEAD "$AOWORK/lockdiff.tsv" >/dev/null 2>"$AOWORK/ao.log"
+)
+[ "$(cat "$AOWORK/lockdiff.tsv")" = "$(printf 'foo\t1.0.0\t1.0.1')" ] \
+  && ok "lockdiff emits only crates.io bump (foo 1.0.0 -> 1.0.1)" \
+  || bad "unexpected lockdiff: $(cat "$AOWORK/lockdiff.tsv")"
+grep -qF "$(printf 'my-app\t0.1.0\t0.2.0\t')" "$AOWORK/skipped_non_registry.tsv" \
+  && grep -qF "$(printf 'gitdep\t0.1.0\t0.2.0\tgit+https://example.invalid/repo#222')" "$AOWORK/skipped_non_registry.tsv" \
+  && grep -qF "$(printf 'corp\t1.0.0\t1.1.0\tregistry+https://corp.invalid/index')" "$AOWORK/skipped_non_registry.tsv" \
+  && ok "skipped workspace/git/alt-registry bumps recorded in skipped_non_registry.tsv" \
+  || bad "skipped_non_registry.tsv missing entries: $(cat "$AOWORK/skipped_non_registry.tsv")"
+grep -qF "$(printf 'my-app\t0.1.0')" "$AOWORK/base_pkgs.tsv" \
+  && ok "base_pkgs.tsv retains all pre-PR package names for typosquat checks" \
+  || bad "base_pkgs.tsv missing workspace package"
+echo
+
+# ===========================================================================
+echo "### TEST AP — precompiled binaries and non-Rust build inputs with unchanged build.rs"
+APWORK="$WORK/ap"; mkdir -p "$APWORK/fixtures/binmod-1.0.0/src" "$APWORK/fixtures/binmod-1.0.0/csrc" \
+  "$APWORK/fixtures/binmod-1.0.1/src" "$APWORK/fixtures/binmod-1.0.1/csrc" "$APWORK/fixtures/binmod-1.0.1/bin"
+for v in 1.0.0 1.0.1; do
+  cat > "$APWORK/fixtures/binmod-$v/Cargo.toml" <<TOML
+[package]
+name = "binmod"
+version = "$v"
+edition = "2021"
+TOML
+  printf 'fn main() {}\n' > "$APWORK/fixtures/binmod-$v/build.rs"
+  printf 'pub fn ok() -> u32 { 1 }\n' > "$APWORK/fixtures/binmod-$v/src/lib.rs"
+done
+printf 'int helper(void) { return 1; }\n' > "$APWORK/fixtures/binmod-1.0.0/csrc/helper.c"
+printf 'int helper(void) { return 2; }\n' > "$APWORK/fixtures/binmod-1.0.1/csrc/helper.c"
+printf '\177ELF' > "$APWORK/fixtures/binmod-1.0.1/bin/payload.so"
+printf 'docs\n' > "$APWORK/fixtures/binmod-1.0.1/README.md"
+RSA_FIXTURES="$APWORK/fixtures" "$SCRIPTS/inspect_source.sh" binmod 1.0.0 1.0.1 "$APWORK/src" >/dev/null 2>"$APWORK/src.log"
+awk -F'\t' '$1=="high"&&$2=="binary-added"{f=1} END{exit !f}' "$APWORK/src/source_findings.tsv" \
+  && awk -F'\t' '$1=="high"&&$2=="build-input-changed"{f=1} END{exit !f}' "$APWORK/src/source_findings.tsv" \
+  && ! grep -q 'README.md' "$APWORK/src/source_findings.tsv" \
+  && ok "unchanged build.rs still catches added .so and modified .c (README silent)" \
+  || bad "source-diff findings wrong: $(cat "$APWORK/src/source_findings.tsv")"
+cat > "$APWORK/Cargo.lock" <<'LOCK'
+version = 3
+
+[[package]]
+name = "binmod"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+LOCK
+printf 'binmod\t1.0.0\t1.0.1\n' > "$APWORK/lockdiff.tsv"
+LOCKDIFF_TSV="$APWORK/lockdiff.tsv" WORK="$APWORK/run" REVIEWS="/nonexistent" \
+  RSA_FIXTURES="$APWORK/fixtures" RSA_LOCKFILE="$APWORK/Cargo.lock" \
+  RSA_CHECK_PROVENANCE=0 RSA_CHECK_ADVISORIES=0 RSA_DRY_RUN=1 PR_NUMBER="" \
+  GITHUB_OUTPUT="$APWORK/out.txt" "$SCRIPTS/run_audit.sh" >/dev/null 2>"$APWORK/run.log"
+have "$APWORK/out.txt" 'tier=high' && ok "run_audit tiers binary-added + build-input-changed HIGH" \
+  || bad "expected tier=high ($(grep '^tier=' "$APWORK/out.txt" 2>/dev/null))"
+python3 - "$APWORK/run/audit-report.sarif" <<'PY' \
+  && ok "SARIF pins RSA/binary-added and RSA/build-input-changed to binmod Cargo.lock line 3" \
+  || bad "SARIF binary/build-input check failed"
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))
+by_id = {r["ruleId"]: r for r in s["runs"][0]["results"]}
+for rid in ("RSA/binary-added", "RSA/build-input-changed"):
+    assert rid in by_id, f"missing {rid}"
+    assert by_id[rid]["locations"][0]["physicalLocation"]["region"]["startLine"] == 3
+PY
+echo
+
+# ===========================================================================
+echo "### TEST AQ — provenance HTTP 404 sentinel emits unsuppressible crate-not-on-registry"
+AQWORK="$WORK/aq"; mkdir -p "$AQWORK/cratesio"
+: > "$AQWORK/cratesio/netcap.404"
+RSA_CRATESIO_FIXTURE="$AQWORK/cratesio" "$SCRIPTS/provenance.sh" netcap 0.1.0 0.2.0 "$AQWORK/prov" >/dev/null 2>"$AQWORK/aq.log"
+awk -F'\t' '$1=="high"&&$2=="crate-not-on-registry"{f=1} END{exit !f}' "$AQWORK/prov/provenance_findings.tsv" \
+  && [ "$(cat "$AQWORK/prov/provenance_status.txt")" = "checked" ] \
+  && ok "404 sentinel emits high crate-not-on-registry with status=checked" \
+  || bad "404 sentinel failed: $(cat "$AQWORK/prov/provenance_findings.tsv")"
+LOCKDIFF_TSV="$CWORK/lockdiff.tsv" WORK="$AQWORK/run" REVIEWS="$KWORK/reviews.toml" \
+  RSA_FIXTURES="$FIX" RSA_CRATESIO_FIXTURE="$AQWORK/cratesio" RSA_CHECK_ADVISORIES=0 \
+  RSA_DRY_RUN=1 PR_NUMBER="" GITHUB_OUTPUT="$AQWORK/out.txt" \
+  "$SCRIPTS/run_audit.sh" >/dev/null 2>"$AQWORK/run.log"
+have "$AQWORK/out.txt" 'tier=high' \
+  && have "$AQWORK/run/comment_body.md" 'HTTP 404' \
+  && ok "crate-not-on-registry survives review sign-off and surfaces in comment" \
+  || bad "crate-not-on-registry suppressed or missing ($(grep '^tier=' "$AQWORK/out.txt" 2>/dev/null))"
 echo
 
 # ===========================================================================

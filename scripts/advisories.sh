@@ -15,12 +15,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$HERE/lib.sh"
 
-# Advisory summaries are UTF-8 prose; Windows python otherwise decodes/encodes
-# cp1252 and dies writing advisory.json (Linux runners are unaffected, which is
-# why this survived: the TSV is written by an earlier block, so a grep on it
-# still passed). Same fix provenance.sh carries.
-export PYTHONUTF8=1
-
 CRATE="${1:?crate required}"
 VERSION="${2:-}"
 OUTDIR="${3:-${WORK:-/tmp/rsa}}"

@@ -39,8 +39,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$HERE/lib.sh"
 
-export PYTHONUTF8=1
-
 DEP="${1:?dependency name required}"
 DEPV="${2:?dependency version required}"
 OUTDIR="${3:?out dir required}"
