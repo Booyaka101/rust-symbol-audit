@@ -49,8 +49,99 @@ class PipelineTests(unittest.TestCase):
 
     @staticmethod
     def packages(*versions):
+        src = 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
         return 'version = 3\n' + ''.join(
-            f'\n[[package]]\nname = "demo"\nversion = "{v}"\n' for v in versions)
+            f'\n[[package]]\nname = "demo"\nversion = "{v}"\n{src}' for v in versions)
+
+    def test_non_cratesio_sources_are_filtered_and_logged(self):
+        src = 'registry+https://github.com/rust-lang/crates.io-index'
+        old_lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "my-app"\nversion = "0.1.0"\n\n'
+            '[[package]]\nname = "gitdep"\nversion = "0.1.0"\nsource = "git+https://example.invalid/repo#aaa"\n\n'
+            '[[package]]\nname = "corp"\nversion = "1.0.0"\nsource = "registry+https://corp.invalid/index"\n\n'
+            '[[package]]\nname = "migrated"\nversion = "0.1.0"\n\n'
+            f'[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "{src}"\n'
+        )
+        new_lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "my-app"\nversion = "0.2.0"\n\n'
+            '[[package]]\nname = "gitdep"\nversion = "0.2.0"\nsource = "git+https://example.invalid/repo#bbb"\n\n'
+            '[[package]]\nname = "corp"\nversion = "1.1.0"\nsource = "registry+https://corp.invalid/index"\n\n'
+            f'[[package]]\nname = "migrated"\nversion = "0.2.0"\nsource = "{src}"\n\n'
+            f'[[package]]\nname = "foo"\nversion = "1.0.1"\nsource = "{src}"\n'
+        )
+        diff = self.lockdiff(old_lock, new_lock)
+        self.assertEqual(diff, 'foo\t1.0.0\t1.0.1\nmigrated\t\t0.2.0\n')
+        skipped = (self.work / 'skipped_non_registry.tsv').read_text(encoding='utf-8')
+        self.assertIn('my-app\t0.1.0\t0.2.0\t\n', skipped)
+        self.assertIn('gitdep\t0.1.0\t0.2.0\tgit+https://example.invalid/repo#bbb\n', skipped)
+        self.assertIn('corp\t1.0.0\t1.1.0\tregistry+https://corp.invalid/index\n', skipped)
+        base_pkgs = (self.work / 'base_pkgs.tsv').read_text(encoding='utf-8')
+        self.assertIn('my-app\t0.1.0\n', base_pkgs)
+        self.assertIn('foo\t1.0.0\n', base_pkgs)
+
+    def test_provenance_http_404_vs_5xx_and_sentinel(self):
+        # 1. Offline .404 sentinel emits high crate-not-on-registry with status=checked.
+        fixture = self.work / 'cratesio'
+        fixture.mkdir()
+        (fixture / 'netcap.404').write_text('', encoding='utf-8')
+        reviews = self.work / 'reviews.toml'
+        reviews.write_text('[[review]]\ncrate = "netcap"\nversion = "0.1.0"\nreviewed_by = "carol"\n')
+        report = self.audit(
+            'netcap\t0.1.0\t0.1.0\n',
+            RSA_CHECK_PROVENANCE='1',
+            RSA_CRATESIO_FIXTURE=fixture.as_posix(),
+            REVIEWS=reviews.as_posix(),
+        )
+        self.assertEqual(report['overall_tier'], 'high')
+        self.assertEqual(report['crates'][0]['registry_checks']['provenance'], 'checked')
+        self.assertEqual(report['crates'][0]['provenance'][0]['kind'], 'crate-not-on-registry')
+        sarif = json.loads((self.work / 'run/audit-report.sarif').read_text(encoding='utf-8'))
+        self.assertTrue(any(r['ruleId'] == 'RSA/crate-not-on-registry' for r in sarif['runs'][0]['results']))
+
+        # 2. Mock curl returning HTTP 404 vs HTTP 503.
+        shim_dir = self.work / 'bin'
+        shim_dir.mkdir()
+        curl = shim_dir / 'curl'
+        curl.write_text(
+            '#!/usr/bin/env bash\n'
+            'out=""\n'
+            'while [ $# -gt 0 ]; do\n'
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n'
+            '  shift\n'
+            'done\n'
+            '[ -n "$out" ] && printf \'{"errors":[{"detail":"Not Found"}]}\' > "$out"\n'
+            'printf "%s" "${MOCK_HTTP_CODE:-503}"\n'
+            'exit "${MOCK_CURL_RC:-0}"\n',
+            encoding='utf-8',
+            newline='\n',
+        )
+        curl.chmod(0o755)
+        for code, expected_status, expected_kind in [
+            ('404', 'checked', 'crate-not-on-registry'),
+            ('503', 'unavailable', 'provenance-unknown'),
+            ('429', 'unavailable', 'provenance-unknown'),
+            ('000', 'unavailable', 'provenance-unknown'),
+        ]:
+            with self.subTest(code=code):
+                out_dir = self.work / f'prov-{code}'
+                self.bash(
+                    '-c',
+                    'dir="$1"; command -v cygpath >/dev/null && dir="$(cygpath -u "$dir")"; '
+                    'export PATH="$dir:$PATH"; bash "$2" ghost 0.1.0 0.2.0 "$3"',
+                    'test',
+                    shim_dir.as_posix(),
+                    (ROOT / 'scripts/provenance.sh').as_posix(),
+                    out_dir.as_posix(),
+                    env={
+                        'RSA_CHECK_PROVENANCE': '1',
+                        'MOCK_HTTP_CODE': code,
+                        'MOCK_CURL_RC': '22' if code == '000' else '0',
+                    },
+                )
+                self.assertEqual((out_dir / 'provenance_status.txt').read_text().strip(), expected_status)
+                self.assertIn(expected_kind, (out_dir / 'provenance_findings.tsv').read_text(encoding='utf-8'))
 
     def test_adding_first_lockfile(self):
         self.assertEqual(self.lockdiff(None, self.packages('1.0.0')), 'demo\t\t1.0.0\n')

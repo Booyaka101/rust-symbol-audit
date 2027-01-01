@@ -407,3 +407,224 @@ fn registry_validation_and_sandbox_trace_parse() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn code_scan_preserves_rust_2021_c_strings() {
+    let dir = temp_dir("cstr");
+    let cstr_file = dir.join("cstr.rs");
+    fs::write(
+        &cstr_file,
+        "pub fn f() {\n    let _ = c\"http://example.test // not a comment /*\";\n    let _ = cr#\"/* keep */ reqwest::get(\"u\")\"#;\n    let _ = c\"escaped \\\" /* Command::new(\\\"sh\\\") */\";\n    // Command::new(\"commented\");\n}\n",
+    )
+    .unwrap();
+    let out = bin_cmd(&["code-scan", cstr_file.to_str().unwrap()])
+        .env("SRC_ALARM", r"command::new|reqwest")
+        .env("SRC_FETCH", r"reqwest")
+        .env("SRC_EXEC", r"command::new")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "alarm\t1\nfetch_exec\t1\n"
+    );
+
+    // Non-matching token after c"" and cr#""# must still be scanned (not eaten as comment).
+    let after = dir.join("after.rs");
+    fs::write(
+        &after,
+        "pub fn g() {\n    let _ = c\"/*\";\n    let _ = cr##\"//\"##;\n    std::process::Command::new(\"sh\");\n}\n",
+    )
+    .unwrap();
+    let out2 = bin_cmd(&["code-scan", after.to_str().unwrap()])
+        .env("SRC_ALARM", r"command::new")
+        .env("SRC_FETCH", r"reqwest")
+        .env("SRC_EXEC", r"command::new")
+        .output()
+        .unwrap();
+    assert!(out2.status.success());
+    assert_eq!(
+        String::from_utf8(out2.stdout).unwrap(),
+        "alarm\t1\nfetch_exec\t0\n"
+    );
+
+    // Only comments (no C-string trigger) stay clean; identifier ending in c/cr is untouched.
+    let ident = dir.join("ident.rs");
+    fs::write(
+        &ident,
+        "macro_rules! m { () => { let _ = c\"// benign\"; let _ = cr#\"/* benign */\"#; } }\n// /*\n",
+    )
+    .unwrap();
+    let out3 = bin_cmd(&["code-scan", ident.to_str().unwrap()])
+        .env("SRC_ALARM", r"command::new")
+        .env("SRC_FETCH", r"reqwest")
+        .env("SRC_EXEC", r"command::new")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out3.stdout).unwrap(),
+        "alarm\t0\nfetch_exec\t0\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn source_diff_flags_binaries_and_build_inputs() {
+    let old = temp_dir("sdiff-old");
+    let new = temp_dir("sdiff-new");
+    for d in [&old, &new] {
+        fs::create_dir_all(d.join("src")).unwrap();
+        fs::create_dir_all(d.join("csrc")).unwrap();
+        fs::create_dir_all(d.join("bin")).unwrap();
+        fs::create_dir_all(d.join("tests")).unwrap();
+        fs::create_dir_all(d.join("docs")).unwrap();
+        fs::write(
+            d.join("Cargo.toml"),
+            "[package]\nname = \"foo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(d.join("build.rs"), "fn main() {}\n").unwrap();
+        fs::write(
+            d.join("src/lib.rs"),
+            "#![doc = include_str!(\"../README.md\")]\npub const B: &[u8] = include_bytes!(\"data.bin\");\n",
+        )
+        .unwrap();
+        fs::write(d.join("csrc/helper.c"), "int ok(void) { return 1; }\n").unwrap();
+        fs::write(d.join("csrc/crlf.h"), "int same(void);\n").unwrap();
+        fs::write(d.join("bin/keep.wasm"), [0u8, 1, 2]).unwrap();
+        fs::write(d.join("bin/mod.dll"), [1u8, 2, 3]).unwrap();
+    }
+    // Benign / unchanged / skipped changes.
+    fs::write(new.join("csrc/crlf.h"), "int same(void);\r\n").unwrap();
+    fs::write(new.join("README.md"), "# updated docs\n").unwrap();
+    fs::write(new.join("LICENSE"), "MIT updated\n").unwrap();
+    fs::write(new.join("CHANGELOG.md"), "## 1.0.1\n").unwrap();
+    fs::write(new.join("docs/guide.md"), "guide\n").unwrap();
+    fs::write(new.join("tests/fixture.so"), [0x7fu8, b'E', b'L', b'F']).unwrap();
+    // Real findings.
+    fs::write(new.join("bin/mod.dll"), [1u8, 2, 9]).unwrap();
+    fs::write(new.join("bin/payload.so"), [0x7fu8, b'E', b'L', b'F']).unwrap();
+    fs::write(new.join("csrc/helper.c"), "int ok(void) { return 2; }\n").unwrap();
+    fs::write(new.join("src/data.bin"), [0xffu8, 0x00, 0xaa]).unwrap();
+    fs::write(new.join("csrc/stub.S"), ".global foo\n").unwrap();
+    fs::write(new.join("docs/smuggled.so"), [0x7fu8, b'E', b'L', b'F']).unwrap();
+
+    let out = bin_cmd(&["source-diff", old.to_str().unwrap(), new.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("high\tbinary-changed\tprecompiled binary changed: bin/mod.dll"));
+    assert!(stdout.contains("high\tbinary-added\tprecompiled binary added: bin/payload.so"));
+    assert!(stdout.contains("high\tbinary-added\tprecompiled binary added: docs/smuggled.so"));
+    assert!(
+        stdout.contains("high\tbuild-input-changed\tnon-Rust build input modified: csrc/helper.c")
+    );
+    assert!(stdout.contains("high\tbuild-input-changed\tnon-Rust build input added: csrc/stub.S"));
+    assert!(stdout.contains("high\tbuild-input-changed\tincluded file added: src/data.bin"));
+    assert!(!stdout.contains("bin/keep.wasm"));
+    assert!(!stdout.contains("crlf.h"));
+    assert!(!stdout.contains("README.md"));
+    assert!(!stdout.contains("LICENSE"));
+    assert!(!stdout.contains("CHANGELOG.md"));
+    assert!(!stdout.contains("docs/guide.md"));
+    assert!(!stdout.contains("tests/fixture.so"));
+
+    // Crate without build.rs ignores stray .sh, still catches include_str! (outside doc attr).
+    let nobuild = temp_dir("sdiff-nobuild");
+    fs::create_dir_all(nobuild.join("src")).unwrap();
+    fs::create_dir_all(nobuild.join("scripts")).unwrap();
+    fs::write(
+        nobuild.join("Cargo.toml"),
+        "[package]\nname = \"bar\"\nversion = \"0.1.0\"\nbuild = false\n",
+    )
+    .unwrap();
+    fs::write(nobuild.join("build.rs"), "fn main() {}\n").unwrap();
+    fs::write(nobuild.join("scripts/release.sh"), "echo hi\n").unwrap();
+    fs::write(
+        nobuild.join("src/lib.rs"),
+        "pub const T: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/tpl.txt\"));\npub const EX: &str = \"include_bytes!(\\\"src/not_included.txt\\\")\";\n",
+    )
+    .unwrap();
+    fs::write(nobuild.join("src/tpl.txt"), "hello\n").unwrap();
+    fs::write(nobuild.join("src/not_included.txt"), "ignore me\n").unwrap();
+
+    let out2 = bin_cmd(&["source-diff", "", nobuild.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out2.status.success());
+    let stdout2 = String::from_utf8(out2.stdout).unwrap();
+    assert!(stdout2.contains("high\tbuild-input-changed\tincluded file added: src/tpl.txt"));
+    assert!(!stdout2.contains("scripts/release.sh"));
+    assert!(!stdout2.contains("not_included.txt"));
+
+    let _ = fs::remove_dir_all(&old);
+    let _ = fs::remove_dir_all(&new);
+    let _ = fs::remove_dir_all(&nobuild);
+}
+
+#[test]
+fn sarif_maps_binary_build_input_and_crate_404_rules() {
+    let dir = temp_dir("sarif-new");
+    let lock = dir.join("Cargo.lock");
+    fs::write(
+        &lock,
+        "version = 3\n\n[[package]]\nname = \"foo\"\nversion = \"1.0.1\"\n",
+    )
+    .unwrap();
+    let rep = dir.join("audit-report.json");
+    let report = json!({
+        "tool": "rust-symbol-audit",
+        "schema": 1,
+        "overall_tier": "high",
+        "crates": [{
+            "crate": "foo",
+            "old": "1.0.0",
+            "new": "1.0.1",
+            "tier": "high",
+            "provenance": [{"tier": "high", "kind": "crate-not-on-registry", "detail": "404"}],
+            "compile_time": [
+                {"tier": "high", "kind": "binary-added", "detail": "bin/p.so"},
+                {"tier": "high", "kind": "binary-changed", "detail": "bin/m.dll"},
+                {"tier": "high", "kind": "build-input-changed", "detail": "csrc/h.c"}
+            ]
+        }]
+    });
+    fs::write(&rep, serde_json::to_string(&report).unwrap()).unwrap();
+    let out = bin_cmd(&["build-sarif", rep.to_str().unwrap(), lock.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let sarif: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rules: Vec<&str> = sarif["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    let result_rules: Vec<&str> = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ruleId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        result_rules,
+        vec![
+            "RSA/crate-not-on-registry",
+            "RSA/binary-added",
+            "RSA/binary-changed",
+            "RSA/build-input-changed",
+        ]
+    );
+    for id in &result_rules {
+        assert!(rules.contains(id), "missing rule metadata for {id}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

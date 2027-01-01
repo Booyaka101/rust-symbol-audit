@@ -4,6 +4,58 @@ All notable changes to **rust-symbol-audit** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.0] - 2027-01-01
+
+Filters non-crates.io entries from `Cargo.lock` PR diffs, adds precompiled binary
+and non-Rust build-input diffing via the compiled `source-diff` subcommand,
+preserves Rust 2021 C-string literals in `code-scan`, and detects HTTP 404
+crate removals in provenance checks.
+
+### Added
+
+- **Non-Rust build-input and precompiled-binary diffing (`src/code_scan.rs`, `src/main.rs`, `src/toml_inputs.rs`, `scripts/inspect_source.sh`, `src/sarif.rs`).**
+  Adds `rust-symbol-audit source-diff <old_dir_or_empty> <new_dir>` to flag added
+  or modified precompiled binaries (`.so`, `.dll`, `.exe`, `.dylib`, `.wasm`,
+  `.a`, `.lib`, `.o`) as `high` `binary-added` / `binary-changed` using raw
+  SHA-256 and exact byte size. When a crate has a build script (reusing
+  `toml_inputs::build_script_rel`) or `include_bytes!`/`include_str!`/`include!`
+  literal references outside doc attributes, added or modified non-Rust build
+  inputs (`.c`, `.cc`, `.cpp`, `.h`, `.hpp`, `.s`, `.S`, `.sh`, `.ps1`, `.py`,
+  `.bat`, `.cmd`) and included files emit `high` `build-input-changed` using
+  CRLF-normalized SHA-256 for text and raw bytes for binaries, while skipping
+  `tests/`, `benches/`, `examples/`, `.git/`, `target/`, symlinks, and benign
+  docs (binaries under `docs/` are still flagged). Adds SARIF rules
+  `RSA/binary-added`, `RSA/binary-changed`, and `RSA/build-input-changed`.
+- **HTTP 404 crate-removal detection (`scripts/provenance.sh`, `src/sarif.rs`, `scripts/run_audit.sh`).**
+  Uses `curl -w '%{http_code}'` so genuine HTTP 404 responses from crates.io
+  emit unsuppressible `high` `crate-not-on-registry` findings
+  (`provenance_status=checked`, SARIF `RSA/crate-not-on-registry`), while 5xx,
+  429, and network errors stay `provenance-unknown` / `unavailable`. Adds offline
+  `RSA_CRATESIO_FIXTURE/<crate>.404` sentinel support.
+
+### Changed
+
+- **Workspace and non-crates.io lockfile filtering (`scripts/parse_lockdiff.sh`).**
+  Updates `pkgmap()` to track `source = "..."` inside `[[package]]` blocks and
+  flush at block boundaries and EOF. Only crates.io entries
+  (`registry+https://github.com/rust-lang/crates.io-index`) enter
+  `lockdiff.tsv`; workspace/path, `git+...`, and alternate registry bumps are
+  recorded in `skipped_non_registry.tsv` and logged cleanly instead of failing
+  `build_crate.sh`. `base_pkgs.tsv` retains all pre-PR `<name>\t<ver>` entries
+  for typosquat and new-dependency checks.
+- **Rust 2021 C-string literal lexing (`src/code_scan.rs`).**
+  Unifies comment stripping and string-literal collection into `lex_rust()`,
+  preserving `c"..."` and `cr#"..."#` literals verbatim (including `//` and
+  `/*`) with identifier-boundary guards before literal prefixes. Generalizes
+  `walk_rs` into `walk_tree` and extracts `resolve_under_root` to share
+  traversal and containment checks with `source-diff`.
+- **Cleanup and docs (`scripts/*.sh`, `TESTING.md`, `README.md`).**
+  Removes unused `export PYTHONUTF8=1` lines from `scripts/advisories.sh`,
+  `scripts/inspect_new_dep.sh`, `scripts/provenance.sh`, and
+  `scripts/run_audit.sh`, and refreshes `TESTING.md` prerequisites and test
+  counts. All `action.yml` inputs and outputs remain backwards compatible for
+  `@v3` consumers.
+
 ## [3.10.0] - 2026-12-26
 
 Ports `scripts/sandbox_trace.py` into the compiled `rust-symbol-audit` binary

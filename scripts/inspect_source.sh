@@ -113,6 +113,9 @@ if [ -n "$NEW_LINKS" ] && [ -z "$(fact links "$OLD_FACTS")" ]; then
   add_finding medium native-link "new version links a native library ($NEW_LINKS) — pulls non-Rust code into the build"
 fi
 
+# --- precompiled binaries & non-Rust build/include inputs lane -------------
+"$(rsa_bin)" source-diff "$OLD_SRC" "$NEW_SRC" >> "$TSV"
+
 # --- overall tier + JSON ---------------------------------------------------
 overall="$(max_tier "$TSV")"
 "$(rsa_bin)" tsv-to-json findings "$overall" "$TSV" > "$JSON"

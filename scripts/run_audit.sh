@@ -16,7 +16,6 @@
 #      RSA_MIN_PUBLISH_AGE_HOURS RSA_TYPOSQUAT_DISTANCE GH_TOKEN RSA_DRY_RUN
 #      RSA_TARGET_DIR
 set -euo pipefail
-export PYTHONUTF8=1
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$HERE/lib.sh"
@@ -126,6 +125,8 @@ crate_headline() {
   fi
   if awk -F'\t' '$2=="version-not-on-registry"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
     printf 'bumps to a version crates.io no longer lists (removed from the registry)'; return; fi
+  if awk -F'\t' '$2=="crate-not-on-registry"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
+    printf 'is not listed on crates.io (HTTP 404, removed from the registry)'; return; fi
   if awk -F'\t' '$2=="trustpub-downgrade"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
     printf 'dropped from OIDC Trusted Publishing to a manual API token'; return; fi
   if awk -F'\t' '$2=="trustpub-repo-changed"{f=1} END{exit !f}' "$PROV_TSV_F" 2>/dev/null; then
@@ -161,6 +162,10 @@ crate_headline() {
     printf 'has a proc-macro referencing process / network / fs APIs at compile time'; return; fi
   if awk -F'\t' '$2=="build-script"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
     printf 'added or changed a build script that runs at compile time'; return; fi
+  if awk -F'\t' '$2=="binary-added"||$2=="binary-changed"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
+    printf 'added or modified a precompiled binary artifact'; return; fi
+  if awk -F'\t' '$2=="build-input-changed"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
+    printf 'added or modified non-Rust build or include inputs'; return; fi
   if awk -F'\t' '$2=="proc-macro"{f=1} END{exit !f}' "$SRC_TSV_F" 2>/dev/null; then
     printf 'became a proc-macro (runs code at compile time)'; return; fi
   if awk -F'\t' '$2=="new-dep-proc-macro"{f=1} END{exit !f}' "$NEWDEP_TSV_F" 2>/dev/null; then

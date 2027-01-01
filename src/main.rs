@@ -28,6 +28,22 @@ fn dispatch() -> Result<Option<String>, (u8, String)> {
     match cmd.as_str() {
         "--version" | "-V" => Ok(Some(format!("rust-symbol-audit {}\n", sarif::TOOL_VERSION))),
         "code-scan" => code_scan::run(rest).map(Some).map_err(|e| (1, e)),
+        "source-diff" => {
+            if rest.len() < 2 {
+                return Err((
+                    2,
+                    "usage: source-diff <old_dir_or_empty> <new_dir>".to_string(),
+                ));
+            }
+            let old = if rest[0].is_empty() {
+                None
+            } else {
+                Some(Path::new(&rest[0]))
+            };
+            code_scan::source_diff(old, Path::new(&rest[1]))
+                .map(Some)
+                .map_err(|e| (1, e))
+        }
         "build-sarif" => sarif::run(rest).map(Some).map_err(|e| (1, e)),
         "build-report" => {
             let crates_dir = rest.first().map(String::as_str).unwrap_or(".");
