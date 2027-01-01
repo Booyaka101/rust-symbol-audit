@@ -590,6 +590,10 @@ fn collect_include_refs(
 
     for cap in pats.include_rx.captures_iter(&cleaned) {
         let m = cap.get(0).unwrap();
+        let sidx = strings.partition_point(|s| s.out_end <= m.start());
+        if strings.get(sidx).is_some_and(|s| s.out_start <= m.start()) {
+            continue;
+        }
         let macro_name = cap.get(1).unwrap().as_str();
         if macro_name == "include_str" {
             let mut prefix_start = m.start().saturating_sub(120);

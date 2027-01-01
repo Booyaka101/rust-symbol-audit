@@ -548,10 +548,11 @@ fn source_diff_flags_binaries_and_build_inputs() {
     fs::write(nobuild.join("scripts/release.sh"), "echo hi\n").unwrap();
     fs::write(
         nobuild.join("src/lib.rs"),
-        "pub const T: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/tpl.txt\"));\n",
+        "pub const T: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/tpl.txt\"));\npub const EX: &str = \"include_bytes!(\\\"src/not_included.txt\\\")\";\n",
     )
     .unwrap();
     fs::write(nobuild.join("src/tpl.txt"), "hello\n").unwrap();
+    fs::write(nobuild.join("src/not_included.txt"), "ignore me\n").unwrap();
 
     let out2 = bin_cmd(&["source-diff", "", nobuild.to_str().unwrap()])
         .output()
@@ -560,6 +561,7 @@ fn source_diff_flags_binaries_and_build_inputs() {
     let stdout2 = String::from_utf8(out2.stdout).unwrap();
     assert!(stdout2.contains("high\tbuild-input-changed\tincluded file added: src/tpl.txt"));
     assert!(!stdout2.contains("scripts/release.sh"));
+    assert!(!stdout2.contains("not_included.txt"));
 
     let _ = fs::remove_dir_all(&old);
     let _ = fs::remove_dir_all(&new);
