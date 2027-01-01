@@ -14,7 +14,7 @@ and the **live GitHub Action** (for the owner to run in a real repo).
   - Linux/macOS: GNU `nm` (usually already installed).
   - Windows: `rustup component add llvm-tools` provides `llvm-nm.exe`, which
     `test/run_local.sh` auto-detects from the toolchain sysroot.
-- Python 3.11+ (TOML manifest parsing and JSON serialization).
+- Python 3.10+ (used only by the local `test/test_*.py` regression harness, not by the GitHub Action runtime).
 
 ### Run
 In **Git Bash** (not PowerShell — these are bash scripts):
@@ -24,15 +24,18 @@ cd /d/Repos/ideas/rust-symbol-audit
 bash test/run_local.sh
 ```
 
-Expected result: **`RESULT: 137 passed, 0 failed` / `ALL GREEN`**.
-The suite also runs the Python scanner and pipeline regressions. Run those alone
-with `python3 -m unittest discover -s test -p 'test_*.py'`. They exercise literal
-and nested-comment handling, lockfile additions and parallel versions, Cargo
-build-script rules, incomplete audit recommendations, evidence isolation, and
-artifact identity. Suppression regressions cover malformed config/ledger/vet
-TOML, invalid regexes (including empty finding sets), preserved `fail-on` gates,
-intentional valid suppressions, and reruns with disabled registry lanes.
-Pipeline tests use the local fixture crates and toolchain.
+Expected result: **`RESULT: 169 passed, 0 failed` / `ALL GREEN`**.
+The suite runs `cargo test --locked` (3 unit + 8 CLI tests) plus the Python
+scanner and pipeline regressions (37 unittest cases, 2 Linux-only skipped on
+Windows). Run the Python suite alone with
+`python3 -m unittest discover -s test -p 'test_*.py'`. They exercise literal
+and nested-comment handling, lockfile additions, non-crates.io source filtering,
+parallel versions, Cargo build-script rules, incomplete audit recommendations,
+evidence isolation, HTTP 404 vs 5xx/429 provenance status handling, and artifact
+identity. Suppression regressions cover malformed config/ledger/vet TOML, invalid
+regexes (including empty finding sets), preserved `fail-on` gates, intentional
+valid suppressions, and reruns with disabled registry lanes. Pipeline tests use
+the local fixture crates and toolchain.
 
 The deeper review cases cover rooted cargo-vet delta chains and criteria,
 violation exclusions, malformed registry data and withdrawn advisories,
@@ -72,6 +75,9 @@ These tests do not post a live GitHub comment.
 | AH | A `build.rs` whose only alarming token is a **URL in a comment** (`urlnote`, the `icu_*_data` shape) is **high**, not critical, and is still reported as an added build script; a script that genuinely shells out stays **critical**; `code_scan.py` emits LF only | 3.5.0 |
 | AI | A **newly-added** crate (empty old version) now gets a dependency lane and its downloader dependency is caught end to end; a dependency the repo **already had** is not re-reported as new | 3.5.0 |
 | AJ | A new dependency with **no source repository** is **high** when young or barely downloaded, and a note when established (the `serde_regex` shape) | 3.5.0 |
+| AO | `parse_lockdiff.sh` filters workspace/path, `git+...`, and alternate-registry bumps to `skipped_non_registry.tsv` while emitting crates.io bumps and keeping all pre-PR names in `base_pkgs.tsv` | 3.11.0 |
+| AP | `source-diff` via `inspect_source.sh` and `run_audit.sh` catches added `.so` binaries and modified `.c` build inputs even when `build.rs` is unchanged, keeps `README.md` silent, and pins SARIF rules to exact `Cargo.lock` lines | 3.11.0 |
+| AQ | `provenance.sh` HTTP 404 sentinel (`<crate>.404`) emits unsuppressible `high` `crate-not-on-registry` with `provenance_status=checked` | 3.11.0 |
 
 `test/fixtures/netcap-0.1.0` (pure compute) vs `netcap-0.2.0` (adds
 `TcpStream::connect` + `Command::spawn`) is the "real version bump that gains
