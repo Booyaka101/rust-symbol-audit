@@ -93,8 +93,10 @@ const NT_ARM_SYSTEM_CALL: libc::c_int = 0x404;
 const AF_UNIX_U16: u16 = 1;
 const AF_INET_U16: u16 = 2;
 const AF_INET6_U16: u16 = 10;
+const AF_NETLINK_U16: u16 = 16;
 const AF_PACKET_U16: u16 = 17;
 const AF_VSOCK_U16: u16 = 40;
+const SOCK_DGRAM_U32: u32 = 2;
 const SOCK_RAW_U32: u32 = 3;
 
 const TAG_EXECVE: u32 = 1;
@@ -115,6 +117,8 @@ const TAG_RENAMEAT: u32 = 15;
 const TAG_RENAMEAT2: u32 = 16;
 const TAG_MKDIR: u32 = 17;
 const TAG_MKDIRAT: u32 = 18;
+const TAG_SENDMMSG: u32 = 19;
+const TAG_SOCKETPAIR: u32 = 20;
 
 #[derive(Clone, Copy)]
 struct ArchSyscalls {
@@ -128,10 +132,12 @@ struct ArchSyscalls {
     execve: u32,
     execveat: u32,
     socket: u32,
+    socketpair: u32,
     connect: u32,
     bind: u32,
     sendto: u32,
     sendmsg: u32,
+    sendmmsg: u32,
     openat: u32,
     open: Option<u32>,
     creat: Option<u32>,
@@ -160,10 +166,12 @@ const ARCH_SC: Option<ArchSyscalls> = Some(ArchSyscalls {
     execve: 59,
     execveat: 322,
     socket: 41,
+    socketpair: 53,
     connect: 42,
     bind: 49,
     sendto: 44,
     sendmsg: 46,
+    sendmmsg: 307,
     openat: 257,
     open: Some(2),
     creat: Some(85),
@@ -192,10 +200,12 @@ const ARCH_SC: Option<ArchSyscalls> = Some(ArchSyscalls {
     execve: 221,
     execveat: 281,
     socket: 198,
+    socketpair: 199,
     connect: 203,
     bind: 200,
     sendto: 206,
     sendmsg: 211,
+    sendmmsg: 269,
     openat: 56,
     open: None,
     creat: None,
@@ -342,6 +352,11 @@ fn build_seccomp_bpf(sc: &ArchSyscalls) -> Vec<SockFilter> {
         Some(sc.sendmsg),
         SECCOMP_RET_TRACE | TAG_SENDMSG,
     );
+    trap_nr(
+        &mut insns,
+        Some(sc.sendmmsg),
+        SECCOMP_RET_TRACE | TAG_SENDMMSG,
+    );
 
     // sendto: only trap when dest_addr (arg4 at offset 48, 8 bytes LE) is non-NULL.
     insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, sc.sendto, 0, 5));
@@ -352,25 +367,65 @@ fn build_seccomp_bpf(sc: &ArchSyscalls) -> Vec<SockFilter> {
     insns.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_TRACE | TAG_SENDTO));
     insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
 
-    // socket: trap AF_PACKET, AF_VSOCK, or SOCK_RAW immediately.
-    insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, sc.socket, 0, 7));
+    // socket(domain=arg0@16, type=arg1@24): allow only AF_INET, AF_INET6,
+    // AF_NETLINK (non-SOCK_RAW) and AF_UNIX (non-SOCK_DGRAM, non-SOCK_RAW).
+    // Denying AF_UNIX SOCK_DGRAM at creation closes the connectionless
+    // sendto/sendmsg TOCTOU vector while keeping AF_UNIX SOCK_STREAM connect()
+    // telemetry intact.
+    insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, sc.socket, 0, 13));
     insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 16));
     insns.push(bpf_jump(
         BPF_JMP | BPF_JEQ | BPF_K,
-        u32::from(AF_PACKET_U16),
+        u32::from(AF_UNIX_U16),
+        3,
+        0,
+    ));
+    insns.push(bpf_jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        u32::from(AF_INET_U16),
+        5,
+        0,
+    ));
+    insns.push(bpf_jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        u32::from(AF_INET6_U16),
         4,
         0,
     ));
     insns.push(bpf_jump(
         BPF_JMP | BPF_JEQ | BPF_K,
-        u32::from(AF_VSOCK_U16),
+        u32::from(AF_NETLINK_U16),
         3,
-        0,
+        6,
     ));
+    insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 24));
+    insns.push(bpf_stmt(BPF_ALU | BPF_AND | BPF_K, 0xF));
+    insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_DGRAM_U32, 3, 2));
     insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 24));
     insns.push(bpf_stmt(BPF_ALU | BPF_AND | BPF_K, 0xF));
     insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_RAW_U32, 0, 1));
     insns.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_TRACE | TAG_SOCKET));
+    insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
+
+    // socketpair(domain=arg0@16, type=arg1@24): allow only AF_UNIX non-DGRAM/RAW
+    // (used by Node/libuv child_process IPC) so SOCK_DGRAM cannot redirect via
+    // sendmsg(msg_name).
+    insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, sc.socketpair, 0, 8));
+    insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 16));
+    insns.push(bpf_jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        u32::from(AF_UNIX_U16),
+        0,
+        4,
+    ));
+    insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 24));
+    insns.push(bpf_stmt(BPF_ALU | BPF_AND | BPF_K, 0xF));
+    insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_DGRAM_U32, 1, 0));
+    insns.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_RAW_U32, 0, 1));
+    insns.push(bpf_stmt(
+        BPF_RET | BPF_K,
+        SECCOMP_RET_TRACE | TAG_SOCKETPAIR,
+    ));
     insns.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
 
     // openat (arg2 flags at offset 32) and open (arg1 flags at offset 24 on x86_64).
@@ -1123,21 +1178,42 @@ fn read_setup_pipe(status_r: RawFd, setup_info: &mut Option<Value>) {
     );
 }
 
+// Block every address family except AF_NETLINK (needed for glibc/Node
+// getifaddrs), including pathname and abstract AF_UNIX sockets that bypass
+// Landlock filesystem rules and network namespaces.
 fn is_blocked_net_family(fam: u16) -> bool {
-    matches!(
-        fam,
-        AF_INET_U16 | AF_INET6_U16 | AF_PACKET_U16 | AF_VSOCK_U16
-    )
+    fam != AF_NETLINK_U16
 }
 
 fn net_family_name(fam: u16) -> String {
     match fam {
+        AF_UNIX_U16 => "AF_UNIX".to_string(),
         AF_INET_U16 => "AF_INET".to_string(),
         AF_INET6_U16 => "AF_INET6".to_string(),
+        AF_NETLINK_U16 => "AF_NETLINK".to_string(),
         AF_PACKET_U16 => "AF_PACKET".to_string(),
         AF_VSOCK_U16 => "AF_VSOCK".to_string(),
         other => format!("AF_{other}"),
     }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn read_msghdr_sockaddr(
+    regs: &RegsHelper,
+    tid: libc::pid_t,
+    msghdr_ptr: u64,
+) -> Option<(u16, String, String)> {
+    let msghdr = regs.read_mem(tid, msghdr_ptr, 16);
+    if msghdr.len() < 12 {
+        return None;
+    }
+    let name_ptr = u64::from_le_bytes(msghdr[0..8].try_into().unwrap());
+    let name_len = u32::from_le_bytes(msghdr[8..12].try_into().unwrap()) as usize;
+    if name_ptr == 0 || name_len < 2 {
+        return None;
+    }
+    let sa_raw = regs.read_mem(tid, name_ptr, name_len.min(128));
+    Some(crate::sandbox_trace::parse_sockaddr(&sa_raw))
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1285,20 +1361,22 @@ impl TraceCollector {
                 let argv = regs.read_argv(tid, a[2], 24);
                 self.pending_exec.insert(tid, (exe, argv));
             }
-            TAG_CONNECT | TAG_BIND => {
-                let sc_name = if tag == TAG_CONNECT {
-                    "connect"
-                } else {
-                    "bind"
-                };
+            TAG_CONNECT => {
+                // Deny connect unconditionally after reading sockaddr for
+                // telemetry so a sibling thread cannot race the address buffer.
+                let sa_len = (a[2] as usize).min(128);
+                let sa_raw = regs.read_mem(tid, a[1], sa_len);
+                let (_, fam_name, target) = crate::sandbox_trace::parse_sockaddr(&sa_raw);
+                regs.deny_syscall(tid, &mut r, libc::EACCES);
+                self.record_net("connect", &fam_name, &target, &net_reason);
+            }
+            TAG_BIND => {
                 let sa_len = (a[2] as usize).min(128);
                 let sa_raw = regs.read_mem(tid, a[1], sa_len);
                 let (fam, fam_name, target) = crate::sandbox_trace::parse_sockaddr(&sa_raw);
-                if is_blocked_net_family(fam)
-                    || (fam == AF_UNIX_U16 && target.starts_with("/run/systemd/resolve"))
-                {
+                if is_blocked_net_family(fam) {
                     regs.deny_syscall(tid, &mut r, libc::EACCES);
-                    self.record_net(sc_name, &fam_name, &target, &net_reason);
+                    self.record_net("bind", &fam_name, &target, &net_reason);
                 }
             }
             TAG_SENDTO => {
@@ -1311,26 +1389,33 @@ impl TraceCollector {
                 }
             }
             TAG_SENDMSG => {
-                let msghdr = regs.read_mem(tid, a[1], 16);
-                if msghdr.len() >= 12 {
-                    let name_ptr = u64::from_le_bytes(msghdr[0..8].try_into().unwrap());
-                    let name_len = u32::from_le_bytes(msghdr[8..12].try_into().unwrap()) as usize;
-                    if name_ptr != 0 && name_len >= 2 {
-                        let sa_raw = regs.read_mem(tid, name_ptr, name_len.min(128));
-                        let (fam, fam_name, target) = crate::sandbox_trace::parse_sockaddr(&sa_raw);
-                        if is_blocked_net_family(fam) {
-                            regs.deny_syscall(tid, &mut r, libc::EACCES);
-                            self.record_net("sendmsg", &fam_name, &target, &net_reason);
-                        }
+                if let Some((fam, fam_name, target)) = read_msghdr_sockaddr(regs, tid, a[1]) {
+                    if is_blocked_net_family(fam) {
+                        regs.deny_syscall(tid, &mut r, libc::EACCES);
+                        self.record_net("sendmsg", &fam_name, &target, &net_reason);
                     }
                 }
             }
-            TAG_SOCKET => {
+            TAG_SENDMMSG => {
+                // Deny sendmmsg unconditionally so batched datagrams cannot
+                // bypass per-message address checks.
+                let (fam_name, target) = read_msghdr_sockaddr(regs, tid, a[1])
+                    .map(|(_, f, t)| (f, t))
+                    .unwrap_or_else(|| ("AF_UNSPEC".to_string(), "sendmmsg".to_string()));
+                regs.deny_syscall(tid, &mut r, libc::EACCES);
+                self.record_net("sendmmsg", &fam_name, &target, &net_reason);
+            }
+            TAG_SOCKET | TAG_SOCKETPAIR => {
+                let sc_name = if tag == TAG_SOCKET {
+                    "socket"
+                } else {
+                    "socketpair"
+                };
                 let fam = a[0] as u16;
                 let stype = a[1] & 0xFF;
                 let fam_name = net_family_name(fam);
                 regs.deny_syscall(tid, &mut r, libc::EACCES);
-                self.record_net("socket", &fam_name, &format!("type={stype}"), &net_reason);
+                self.record_net(sc_name, &fam_name, &format!("type={stype}"), &net_reason);
             }
             TAG_OPENAT2 => {
                 let how = regs.read_mem(tid, a[2], 8);
@@ -1874,6 +1959,41 @@ pub fn run_sandboxed(args: &SandboxArgs) -> Result<(Value, u8), String> {
 mod tests {
     use super::*;
 
+    fn eval_bpf(prog: &[SockFilter], arch: u32, nr: u32, args: [u64; 6]) -> u32 {
+        let mut data = [0u8; 64];
+        data[0..4].copy_from_slice(&nr.to_le_bytes());
+        data[4..8].copy_from_slice(&arch.to_le_bytes());
+        for (i, a) in args.iter().enumerate() {
+            let off = 16 + i * 8;
+            data[off..off + 8].copy_from_slice(&a.to_le_bytes());
+        }
+        let mut pc = 0usize;
+        let mut acc = 0u32;
+        while pc < prog.len() {
+            let ins = prog[pc];
+            match ins.code {
+                c if c == (BPF_LD | BPF_W | BPF_ABS) => {
+                    let off = ins.k as usize;
+                    acc = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+                    pc += 1;
+                }
+                c if c == (BPF_ALU | BPF_AND | BPF_K) => {
+                    acc &= ins.k;
+                    pc += 1;
+                }
+                c if c == (BPF_JMP | BPF_JEQ | BPF_K) => {
+                    pc += 1 + usize::from(if acc == ins.k { ins.jt } else { ins.jf });
+                }
+                c if c == (BPF_JMP | BPF_JSET | BPF_K) => {
+                    pc += 1 + usize::from(if (acc & ins.k) != 0 { ins.jt } else { ins.jf });
+                }
+                c if c == (BPF_RET | BPF_K) => return ins.k,
+                other => panic!("unexpected BPF opcode {other:#x} at pc={pc}"),
+            }
+        }
+        panic!("BPF program fell off end");
+    }
+
     #[test]
     fn bpf_filter_ends_with_allow_and_checks_arch() {
         let sc = ARCH_SC.expect("x86_64/aarch64 supported");
@@ -1882,6 +2002,127 @@ mod tests {
         assert_eq!(prog[0].k, 4);
         assert_eq!(prog[2].k, SECCOMP_RET_KILL_PROCESS);
         assert_eq!(prog.last().unwrap().k, SECCOMP_RET_ALLOW);
+
+        let arch = sc.audit_arch;
+        assert_eq!(
+            eval_bpf(&prog, 0x4000_0003, sc.execve, [0; 6]),
+            SECCOMP_RET_KILL_PROCESS
+        );
+        assert_eq!(
+            eval_bpf(&prog, arch, sc.sendmmsg, [0; 6]),
+            SECCOMP_RET_TRACE | TAG_SENDMMSG
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socket,
+                [u64::from(AF_UNIX_U16), 1, 0, 0, 0, 0]
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socket,
+                [
+                    u64::from(AF_UNIX_U16),
+                    u64::from(SOCK_DGRAM_U32) | 0x80000,
+                    0,
+                    0,
+                    0,
+                    0
+                ]
+            ),
+            SECCOMP_RET_TRACE | TAG_SOCKET
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socket,
+                [u64::from(AF_INET_U16), 1, 0, 0, 0, 0]
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socket,
+                [u64::from(AF_INET_U16), u64::from(SOCK_RAW_U32), 0, 0, 0, 0]
+            ),
+            SECCOMP_RET_TRACE | TAG_SOCKET
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socket,
+                [31 /* AF_BLUETOOTH */, 1, 0, 0, 0, 0]
+            ),
+            SECCOMP_RET_TRACE | TAG_SOCKET
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socketpair,
+                [u64::from(AF_UNIX_U16), 1, 0, 0, 0, 0]
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socketpair,
+                [
+                    u64::from(AF_UNIX_U16),
+                    u64::from(SOCK_DGRAM_U32),
+                    0,
+                    0,
+                    0,
+                    0
+                ]
+            ),
+            SECCOMP_RET_TRACE | TAG_SOCKETPAIR
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.socketpair,
+                [u64::from(AF_INET_U16), 1, 0, 0, 0, 0]
+            ),
+            SECCOMP_RET_TRACE | TAG_SOCKETPAIR
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.openat,
+                [0, 0, u64::from(libc::O_RDONLY as u32), 0, 0, 0]
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &prog,
+                arch,
+                sc.openat,
+                [0, 0, u64::from(libc::O_WRONLY as u32), 0, 0, 0]
+            ),
+            SECCOMP_RET_TRACE | TAG_OPENAT
+        );
+
+        assert!(is_blocked_net_family(AF_UNIX_U16));
+        assert!(is_blocked_net_family(AF_INET_U16));
+        assert!(is_blocked_net_family(AF_INET6_U16));
+        assert!(is_blocked_net_family(AF_PACKET_U16));
+        assert!(is_blocked_net_family(AF_VSOCK_U16));
+        assert!(!is_blocked_net_family(AF_NETLINK_U16));
         assert_eq!(mem::size_of::<LandlockPathBeneathAttr>(), 12);
         assert_eq!(mem::size_of::<SockFilter>(), 8);
         assert_eq!(mem::size_of::<SockFprog>(), 16);

@@ -1,17 +1,32 @@
 use std::env;
 use std::fs;
 use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=RSA_SANDBOX_TEST_ACTIVE");
+    println!("cargo:rerun-if-env-changed=RSA_SANDBOX_UNIX_SOCK");
     if env::var("RSA_SANDBOX_TEST_ACTIVE").is_err() {
         return;
     }
 
     // 1. Outbound TCP connect attempt (must be blocked by kernel sandbox)
     let _ = TcpStream::connect("93.184.216.34:443");
+
+    // 1b. Pathname AF_UNIX connect attempt and stripped host env checks
+    #[cfg(unix)]
+    if let Ok(sock_path) = env::var("RSA_SANDBOX_UNIX_SOCK") {
+        let _ = UnixStream::connect(&sock_path);
+    }
+    if let Ok(out_dir) = env::var("OUT_DIR") {
+        let leaked_ssh = env::var("SSH_AUTH_SOCK").is_ok();
+        let leaked_custom = env::var("CUSTOM_HOST_SECRET").is_ok();
+        let status = format!("ssh={leaked_ssh}\ncustom={leaked_custom}\n");
+        let _ = fs::write(PathBuf::from(out_dir).join("env_check.txt"), status);
+    }
 
     // 2. Unauthorized write outside build sandbox (must be blocked by Landlock)
     if let Ok(escape_path) = env::var("RSA_SANDBOX_ESCAPE_PATH") {

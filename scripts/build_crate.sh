@@ -189,6 +189,13 @@ if [ "$USE_SANDBOX" -eq 1 ]; then
     --env "CARGO_TERM_COLOR=never"
   )
 
+  # Forward explicit integration-test probe hooks only when set in the test env.
+  for hook_var in RSA_SANDBOX_TEST_ACTIVE RSA_SANDBOX_ESCAPE_PATH RSA_SANDBOX_UNIX_SOCK; do
+    if [ -n "${!hook_var:-}" ]; then
+      SB_ARGS+=(--env "${hook_var}=${!hook_var}")
+    fi
+  done
+
   for ro in "$CARGO_HOME_EFF" "$RUSTUP_HOME_EFF" "$RUSTC_SYSROOT" "$CARGO_BIN_DIR" "${RSA_FIXTURES:-}"; do
     if [ -n "$ro" ] && [ -e "$ro" ]; then
       SB_ARGS+=(--ro-path "$ro")

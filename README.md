@@ -244,9 +244,9 @@ The JSON report includes `complete` and `incomplete_reasons`. Evidence is upload
 Symbol analysis builds dependencies, which executes their `build.rs` scripts and proc-macros. On Linux (`ubuntu-latest`), `scripts/build_crate.sh` splits resolution (`cargo fetch` outside the sandbox, without compiling or running untrusted code) from compilation (`cargo build --offline` inside `rust-symbol-audit sandbox-trace`):
 
 - **Landlock LSM** (ABI v1..v6+): confines filesystem writes to the probe workdir and shared target dir, mounts `$CARGO_HOME`, `$RUSTUP_HOME`, and system paths read-only, denies TCP bind/connect at ABI >= 4, and scopes IPC at ABI >= 6.
-- **seccomp-bpf** (`PR_SET_NO_NEW_PRIVS` + `SECCOMP_MODE_FILTER`): verifies syscall architecture, blocks `io_uring_setup`/`ptrace`/raw sockets, denies IPv4/IPv6 `connect`/`bind`/`sendto`/`sendmsg` with `EACCES`, and traces `execve`, network, and write-intent syscalls.
+- **seccomp-bpf** (`PR_SET_NO_NEW_PRIVS` + `SECCOMP_MODE_FILTER`): verifies syscall architecture, blocks `io_uring_setup`/`ptrace`/raw sockets and `AF_UNIX` `SOCK_DGRAM` creation, denies `connect`, `sendmmsg`, and non-netlink `bind`/`sendto`/`sendmsg` (covering IPv4, IPv6, pathname/abstract `AF_UNIX`, `AF_PACKET`, and `AF_VSOCK`) with `EACCES`, and traces `execve`, network, and write-intent syscalls.
 - **Unprivileged `CLONE_NEWUSER | CLONE_NEWNET`** when permitted by the host kernel.
-- **Canary credentials**: scrubs host secrets from the build environment and places synthetic credential files in a temporary `$HOME` watched via `inotify`.
+- **Allowlisted env + canary credentials**: forwards only a minimal allowlist of non-secret host environment variables (dropping `SSH_AUTH_SOCK`, `DOCKER_HOST`, `DBUS_*`, and host tokens), places synthetic credential files in a temporary `$HOME` watched via `inotify`, and injects synthetic canary env tokens.
 
 Observed `build.rs` and proc-macro activity is recorded in the unified schema v1 JSON capability trace (`{ schema, exec, net, cred_read, fs_write, blocked, sandbox }`, shared with `npm-script-lens`) and surfaced in the PR comment, `audit-report.json`, and SARIF (`RSA/sandbox-net`, `RSA/sandbox-cred-read`, `RSA/sandbox-fs-escape`, `RSA/sandbox-exec`).
 

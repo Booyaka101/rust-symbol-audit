@@ -40,23 +40,48 @@ pub const CANARY_ENV_NAMES: &[&str] = &[
     "ANTHROPIC_API_KEY",
 ];
 
+// Allowlist of non-secret host environment variables forwarded to the sandboxed
+// child. Everything else (secrets, SSH_AUTH_SOCK, DOCKER_HOST, DBUS_*, etc.) is
+// dropped by default; callers pass extra variables explicitly via `--env`.
 #[cfg(any(target_os = "linux", test))]
-pub const SCRUB_ENV_PREFIXES: &[&str] = &[
-    "AWS_",
-    "AZURE_",
-    "GOOGLE_APPLICATION_",
-    "ACTIONS_RUNTIME_",
-    "ACTIONS_ID_TOKEN_",
-    "GH_",
-    "GITHUB_TOKEN",
-    "NPM_TOKEN",
-    "NODE_AUTH_TOKEN",
-    "CARGO_REGISTRY_",
-    "OPENAI_",
-    "ANTHROPIC_",
-    "GITLAB_",
-    "CI_JOB_TOKEN",
+pub const ALLOWED_ENV_EXACT: &[&str] = &[
+    "PATH",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CI",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "NODE_ENV",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CC",
+    "CXX",
+    "AR",
+    "LD",
+    "RANLIB",
+    "CFLAGS",
+    "CXXFLAGS",
+    "LDFLAGS",
+    "CPPFLAGS",
+    "MAKE",
+    "PKG_CONFIG",
+    "PKG_CONFIG_PATH",
+    "PKG_CONFIG_LIBDIR",
+    "RUSTFLAGS",
+    "RUSTC",
+    "CARGO",
+    "CARGO_TERM_COLOR",
+    "CARGO_BUILD_JOBS",
 ];
+
+#[cfg(any(target_os = "linux", test))]
+pub const ALLOWED_ENV_PREFIXES: &[&str] = &["LC_"];
 
 #[cfg(target_os = "linux")]
 pub const CANARY_FILES: &[(&str, &str)] = &[
@@ -283,11 +308,8 @@ pub fn is_noise_write(path: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub fn is_scrubbed_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    SCRUB_ENV_PREFIXES
-        .iter()
-        .any(|p| upper == *p || upper.starts_with(p))
+pub fn is_allowed_env_key(key: &str) -> bool {
+    ALLOWED_ENV_EXACT.contains(&key) || ALLOWED_ENV_PREFIXES.iter().any(|p| key.starts_with(p))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -300,7 +322,7 @@ pub fn build_child_env(
 ) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for (k, v) in base_env {
-        if !is_scrubbed_env_key(k) {
+        if is_allowed_env_key(k) {
             env.insert(k.clone(), v.clone());
         }
     }
@@ -676,8 +698,25 @@ mod tests {
 
         let base = vec![
             ("PATH".to_string(), "/usr/bin".to_string()),
+            ("LC_ALL".to_string(), "C.UTF-8".to_string()),
             ("GITHUB_TOKEN".to_string(), "real-secret".to_string()),
             ("AWS_ACCESS_KEY_ID".to_string(), "real-aws".to_string()),
+            (
+                "SSH_AUTH_SOCK".to_string(),
+                "/tmp/ssh-agent.sock".to_string(),
+            ),
+            (
+                "DOCKER_HOST".to_string(),
+                "unix:///var/run/docker.sock".to_string(),
+            ),
+            (
+                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+                "unix:path=/run/user/1000/bus".to_string(),
+            ),
+            (
+                "STRIPE_SECRET_KEY".to_string(),
+                "sk_live_secret".to_string(),
+            ),
             ("RUSTFLAGS".to_string(), "-C opt-level=2".to_string()),
         ];
         let mut tokens = BTreeMap::new();
@@ -690,11 +729,20 @@ mod tests {
             &["X=1=2".into()],
         );
         assert_eq!(child.get("PATH").map(String::as_str), Some("/usr/bin"));
+        assert_eq!(child.get("LC_ALL").map(String::as_str), Some("C.UTF-8"));
+        assert_eq!(
+            child.get("RUSTFLAGS").map(String::as_str),
+            Some("-C opt-level=2")
+        );
         assert_eq!(
             child.get("GITHUB_TOKEN").map(String::as_str),
             Some("CANARY_GITHUB_1234")
         );
         assert!(!child.contains_key("AWS_ACCESS_KEY_ID"));
+        assert!(!child.contains_key("SSH_AUTH_SOCK"));
+        assert!(!child.contains_key("DOCKER_HOST"));
+        assert!(!child.contains_key("DBUS_SESSION_BUS_ADDRESS"));
+        assert!(!child.contains_key("STRIPE_SECRET_KEY"));
         assert_eq!(child.get("HOME").map(String::as_str), Some("/tmp/canary"));
         assert_eq!(child.get("TMPDIR").map(String::as_str), Some("/tmp/stmp"));
         assert_eq!(child.get("X").map(String::as_str), Some("1=2"));
