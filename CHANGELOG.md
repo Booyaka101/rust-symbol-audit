@@ -4,6 +4,33 @@ All notable changes to **rust-symbol-audit** are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.1] - 2027-01-02
+
+Hardens the Linux kernel build sandbox (`sandbox-trace`) against `AF_UNIX`
+socket escapes, `sendmmsg` datagram bypasses, `AF_UNIX` `SOCK_DGRAM` / exotic
+socket creation, and host environment variable leaks.
+
+### Security
+
+- **Block `AF_UNIX` sockets, `sendmmsg`, and host environment leaks in `sandbox-trace` (`src/sandbox_trace_linux.rs`, `src/sandbox_trace.rs`, `scripts/build_crate.sh`):**
+  - Denies `connect` and `sendmmsg` unconditionally with `EACCES` while still
+    recording targets for trace telemetry, eliminating pathname and abstract
+    `AF_UNIX` socket escapes as well as multi-threaded `ptrace` TOCTOU races on
+    `connect`.
+  - Tightens `bind`, `sendto`, and `sendmsg` address checks to deny every family
+    except `AF_NETLINK` and restricts `socket` / `socketpair` in seccomp-bpf to
+    block `AF_UNIX` `SOCK_DGRAM`, `SOCK_RAW`, and exotic socket families before
+    socket creation.
+  - Replaces `SCRUB_ENV_PREFIXES` with a minimal allowlist of non-secret runtime
+    and toolchain environment variables (`PATH`, `LANG`, `LC_*`, `TZ`, `TERM`,
+    standard compiler/build vars), dropping `SSH_AUTH_SOCK`, `DOCKER_HOST`,
+    `DBUS_SESSION_BUS_ADDRESS`, and arbitrary host tokens by default while
+    preserving synthetic `HOME`/`TMPDIR`, canary tokens, and explicit `--env`
+    overrides.
+  - Adds Linux kernel integration assertions for pathname `AF_UNIX` socket
+    blocking and host env stripping in `test/test_sandbox_trace.py` plus cBPF
+    filter evaluator unit tests in `src/sandbox_trace_linux.rs`.
+
 ## [3.11.0] - 2027-01-01
 
 Filters non-crates.io entries from `Cargo.lock` PR diffs, adds precompiled binary
