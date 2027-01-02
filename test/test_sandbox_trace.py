@@ -2,9 +2,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -200,6 +202,27 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
 
         outdir = self.work / "probe_out"
         target_dir = self.work / "cargo-target"
+        sock_path = self.work / "host-svc.sock"
+        unix_hits = []
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        srv.listen(4)
+        srv.settimeout(0.2)
+        stop_srv = threading.Event()
+
+        def serve_unix():
+            while not stop_srv.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    continue
+                unix_hits.append(True)
+                conn.close()
+
+        srv_thread = threading.Thread(target=serve_unix, daemon=True)
+        srv_thread.start()
+        self.addCleanup(lambda: (stop_srv.set(), srv.close(), srv_thread.join(timeout=2)))
+
         env = {
             **os.environ,
             "RSA_FIXTURES": str(ROOT / "test/fixtures"),
@@ -207,6 +230,9 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
             "RSA_SANDBOX": "require",
             "RSA_SANDBOX_TEST_ACTIVE": "1",
             "RSA_SANDBOX_ESCAPE_PATH": str(escape_path),
+            "RSA_SANDBOX_UNIX_SOCK": str(sock_path),
+            "SSH_AUTH_SOCK": str(self.work / "fake-ssh-agent.sock"),
+            "CUSTOM_HOST_SECRET": "top-secret-host-value",
         }
         res = subprocess.run(
             [BASH, str(SCRIPTS / "build_crate.sh"), "--sandbox", "0.2.0", "sbprobe", str(outdir)],
@@ -218,6 +244,13 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, f"stderr:\n{res.stderr}")
         self.assertFalse(escape_path.exists(), "Landlock must block build.rs writes outside sandbox")
+        self.assertEqual(unix_hits, [], "host UNIX socket must not be reached from inside the sandbox")
+
+        env_checks = list(target_dir.rglob("env_check.txt"))
+        self.assertTrue(env_checks, "expected build.rs env_check.txt in target dir")
+        env_report = env_checks[0].read_text(encoding="utf-8")
+        self.assertIn("ssh=false", env_report)
+        self.assertIn("custom=false", env_report)
 
         trace_path = outdir / "sandbox_trace.json"
         self.assertTrue(trace_path.is_file(), "expected sandbox_trace.json from sandboxed build")
@@ -227,6 +260,10 @@ class SandboxTraceLinuxIntegrationTests(unittest.TestCase):
         self.assertTrue(
             any(n["target"] == "93.184.216.34:443" and n["blocked"] for n in trace["net"]),
             f"expected blocked TCP connect in {trace['net']}",
+        )
+        self.assertTrue(
+            any(n["family"] == "AF_UNIX" and n["target"] == str(sock_path) and n["blocked"] for n in trace["net"]),
+            f"expected blocked AF_UNIX connect in {trace['net']}",
         )
         self.assertTrue(
             any(c["kind"] == "file" and c["name"] == ".npmrc" for c in trace["cred_read"]),
